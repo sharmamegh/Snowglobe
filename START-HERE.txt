@@ -1,0 +1,31 @@
+SNOWGLOBE 1.3.1
+A tiny village for the holidays, and a little weather for the rest of the year.
+
+Unzip the gift. Drag Snowglobe.app to Applications and open it.
+Click the Dock icon to reopen the gallery. The snowflake menu and Desktop menu
+both offer Pause and Resume. Use Command-Q to quit.
+Choose a card in the Snowglobe window to change your desktop immediately.
+Move the intensity slider right for heavier weather. The snowflake in your
+menu bar reopens the gallery after you close it. You can also open Snowglobe
+from Applications and choose Pause desktop or Quit Snowglobe in the gallery.
+Open Merry Christmas.snowglobe for your card, or choose Open a postcard
+from the snowflake menu. Choose Follow the calendar to change themes by month.
+
+To send a personal gift, select a theme and click Make postcard in the gallery.
+Send the saved postcard alongside this ZIP. Friends who already have the app
+only need the postcard. Open the app before opening your first postcard.
+
+Designed for macOS 12 or later on Apple silicon and Intel. The app runs
+offline and draws over the desktop without taking mouse clicks. Pause effects
+removes every Snowglobe desktop window and remembers your choice after relaunch. Quit Snowglobe removes it until you open the app again.
+
+This independent build is ad hoc signed. If your Mac blocks a downloaded
+copy you trust, try opening it once, then check System Settings > Privacy &
+Security for Open Anyway. Managed Macs may require IT approval.
+
+Scene wallpaper places the matching art behind your work. Switch it off
+to use your own wallpaper with the weather. Village and train controls the
+animated miniatures. The artwork itself is a still image.
+
+The Source folder contains the complete app. To rebuild with Apple's
+Command Line Tools installed, run sh Source/build.sh from this folder.
