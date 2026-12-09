@@ -1,27 +1,64 @@
+<div align="center">
+
 # Snowglobe
 
-Animated desktop weather for macOS. Choose snowfall, cherry blossoms, monsoon rain, fireflies, autumn leaves, or meteors. Use the matching landscape or keep your own wallpaper. The Christmas scene includes an optional miniature village and moving train.
+**A miniature world on your Mac desktop.**
 
-![Snowglobe's winter village and train](Christmas-preview.png)
+Snow settles on a window. Move it and the flakes scatter.
 
-## Run
+**[Download for Mac](https://github.com/sharmamegh/Snowglobe/releases/latest/download/Snowglobe-Gift.zip)** · [Release notes](https://github.com/sharmamegh/Snowglobe/releases/latest) · [Contribute](CONTRIBUTING.md)
 
-Requires macOS 12 or later on Apple silicon or Intel. Unzip the gift archive, move Snowglobe.app to Applications, and open it. The downloadable build is ad hoc signed. See [the installation notes](START-HERE.txt) for first launch.
+macOS 12 or later · Apple silicon and Intel · Free and open source
 
-Choose a scene in the gallery. Click the snowflake in the menu bar to pause or resume effects, or reopen the gallery from the Dock. Command-Q quits the app. To share a scene and a personal note, choose **Make postcard**. A recipient can open the postcard in their own copy of Snowglobe.
+</div>
 
-## Build from source
+![Christmas Village at dusk, with a steam train passing the snow-covered station](Christmas-preview.png)
 
-Install Apple's Command Line Tools on a Mac, then run these commands from the repository root.
+## Choose your scene
+
+| Christmas village | Cherry blossom | Monsoon |
+| :---: | :---: | :---: |
+| ![Snowy alpine valley](Source/Artwork/scene-0.jpg) | ![Flowering cherry trees beside a river](Source/Artwork/scene-1.jpg) | ![Rain over forested hills](Source/Artwork/scene-2.jpg) |
+| **Firefly meadow** | **Autumn leaves** | **Meteor shower** |
+| ![Fireflies over a twilight meadow](Source/Artwork/scene-3.jpg) | ![Russet leaves beside a still lake](Source/Artwork/scene-4.jpg) | ![Stars above an alpine lake](Source/Artwork/scene-5.jpg) |
+
+### Get started
+
+1. **Install.** Unzip the download, drag **Snowglobe.app** into **Applications**, then open it.
+2. **Pick a scene.** Adjust **Weather intensity**. Switch off **Scene wallpaper** to keep your own desktop background.
+3. **Play or pause.** Use the **❄ snowflake menu** or the **Desktop** menu. The Dock icon reopens the gallery. **⌘Q** quits.
+
+**First launch:** Version 1.3.1 is ad hoc signed and has no Apple notarization ticket. macOS may ask for approval. [First-launch help](START-HERE.txt)
+
+**Send a scene to someone.** Choose **Make postcard**, write a note, and send the saved postcard to a friend with Snowglobe. A Christmas postcard comes with the download.
+
+## Help shape the next scene
+
+| If you enjoy… | A good place to start |
+| :--- | :--- |
+| Trying Mac apps | Try a first launch on an Intel Mac or a second display. Tell us your macOS version and what happened. |
+| Illustration or motion | Sketch one scene and one interaction. What moves when someone drags a window or moves the pointer? |
+| Building native apps | Explore the [desktop effects](Source/Snowglobe.m), [gallery controls](Source/Studio.inc), or [scene previews](Source/Gallery.inc). |
+
+[Read the contributor guide](CONTRIBUTING.md) · [Report a bug or suggest a scene](https://github.com/sharmamegh/Snowglobe/issues)
+
+<details>
+<summary><strong>Build and test on your Mac</strong></summary>
+
+Install Apple’s Command Line Tools, then run:
 
 ```sh
+git clone https://github.com/sharmamegh/Snowglobe.git
+cd Snowglobe
 sh Source/build.sh
 ./Snowglobe.app/Contents/MacOS/Snowglobe --smoke-test
 open Snowglobe.app
 ```
 
-The build uses AppKit, Core Graphics and Core Animation. It builds both CPU architectures and generates the small gallery thumbnails locally. All six landscapes and the photographic-style miniature assets are bundled. The app runs offline.
+Snowglobe uses AppKit, Core Graphics, and Core Animation. The build produces a universal app and generates Retina gallery thumbnails. All six scenes run offline with bundled artwork.
 
-## License
+</details>
+
+### License
 
 [MIT](LICENSE.txt). The bundled scene and icon artwork was generated for Snowglobe.
