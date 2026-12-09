@@ -1,0 +1,514 @@
+#import <Cocoa/Cocoa.h>
+#import <QuartzCore/QuartzCore.h>
+#import <UniformTypeIdentifiers/UniformTypeIdentifiers.h>
+
+typedef NS_ENUM(NSInteger, Season) { Snow, Blossom, Rain, Firefly, Leaf, Star };
+static NSArray *names(void) {
+    return @[@"Christmas village", @"Cherry blossom", @"Monsoon", @"Firefly meadow", @"Autumn leaves", @"Meteor shower"];
+}
+static Season calendarSeason(void) {
+    NSInteger month = [NSCalendar.currentCalendar component:NSCalendarUnitMonth fromDate:NSDate.date];
+    const Season year[] = {Snow, Star, Blossom, Blossom, Firefly, Rain, Rain, Firefly, Leaf, Leaf, Star, Snow};
+    return year[month-1];
+}
+static CGFloat rand01(void) { return arc4random_uniform(10000)/10000.; }
+static NSColor *rgb(int hex, CGFloat alpha) {
+    return [NSColor colorWithSRGBRed:((hex>>16)&255)/255. green:((hex>>8)&255)/255. blue:(hex&255)/255. alpha:alpha];
+}
+static void oval(NSRect r, NSColor *c) { [c setFill]; [[NSBezierPath bezierPathWithOvalInRect:r] fill]; }
+static void rect(NSRect r, int c) { [rgb(c,1) setFill]; NSRectFill(r); }
+static void triangle(CGFloat x,CGFloat y,CGFloat w,CGFloat h,int color) {
+    NSBezierPath *p=[NSBezierPath bezierPath]; [p moveToPoint:NSMakePoint(x-w/2,y)];
+    [p lineToPoint:NSMakePoint(x,y+h)]; [p lineToPoint:NSMakePoint(x+w/2,y)]; [p closePath]; [rgb(color,1) setFill]; [p fill];
+}
+static void line(NSPoint a, NSPoint b, CGFloat width, NSColor *color) {
+    [color setStroke]; NSBezierPath *p=[NSBezierPath bezierPath]; [p moveToPoint:a]; [p lineToPoint:b]; p.lineWidth=width; [p stroke];
+}
+static NSInteger weatherLevel(void) {
+    return CGWindowLevelForKey(kCGDesktopWindowLevelKey) + 1;
+}
+static NSImage *illustration(NSString *filename) {
+    static NSMutableDictionary *images;
+    if(!images) images=[NSMutableDictionary dictionary];
+    NSImage *image=images[filename];
+    if(!image) {
+        NSString *path=[[NSBundle.mainBundle.resourcePath stringByAppendingPathComponent:@"Artwork"] stringByAppendingPathComponent:filename];
+        image=[[NSImage alloc] initWithContentsOfFile:path];
+        if(image) images[filename]=image;
+    }
+    return image;
+}
+static NSImage *sceneArt(Season season) {
+    // Only the selected full-size scene needs to survive between draws.
+    static NSImage *current;
+    static Season currentSeason;
+    if (!current || currentSeason != season) {
+        NSString *name=[NSString stringWithFormat:@"Artwork/scene-%ld.jpg",(long)season];
+        current=[[NSImage alloc] initWithContentsOfFile:[NSBundle.mainBundle.resourcePath stringByAppendingPathComponent:name]];
+        currentSeason=season;
+    }
+    return current;
+}
+static NSImage *thumbnail(Season season) {
+    return illustration([NSString stringWithFormat:@"thumb-%ld.jpg",(long)season]);
+}
+static void drawLandscape(NSRect rect, NSImage *image) {
+    if(!image) return;
+    NSSize size=image.size;
+    CGFloat scale=MAX(rect.size.width/size.width,rect.size.height/size.height);
+    NSRect crop=NSMakeRect((size.width-rect.size.width/scale)/2,(size.height-rect.size.height/scale)/2,rect.size.width/scale,rect.size.height/scale);
+    [image drawInRect:rect fromRect:crop operation:NSCompositingOperationSourceOver fraction:1 respectFlipped:YES hints:@{NSImageHintInterpolation:@(NSImageInterpolationHigh)}];
+}
+typedef struct { CGFloat x,y,r,speed,phase; } Particle;
+@interface Scene : NSView {
+    Particle particles[360];
+    struct {NSPoint point,velocity; CGFloat life;} powder[96];
+    NSUInteger nextPowder;
+    NSPoint lastPointer;
+    CGFloat stillTime;
+}
+@property Season season;
+@property CGFloat floorY, leftInset, rightInset, intensity, artScale;
+@property NSInteger count;
+@property double clock;
+@property(strong) NSDictionary<NSNumber *,NSValue *> *windowFrames;
+@property BOOL scenery;
+@property BOOL backdrop;
+@property(copy) NSArray<NSValue *> *ledges;
+@property(strong) NSMutableDictionary<NSString *,NSNumber *> *depth;
+-(void)reset;
+-(void)advance:(double)dt;
+@end
+@implementation Scene
+-(BOOL)isOpaque { return NO; }
+-(void)reset {
+    self.depth=[NSMutableDictionary dictionary];
+    if(!_intensity) _intensity=1;
+    _count=MAX(32,MIN(360,self.bounds.size.width*self.bounds.size.height/6000*_intensity));
+    for(int i=0;i<_count;i++) {
+        CGFloat distance=rand01();
+        particles[i]=(Particle){rand01()*self.bounds.size.width, rand01()*self.bounds.size.height,
+            1.25+4.1*distance, .48+distance, 2*M_PI*rand01()};
+    }
+    self.needsDisplay=YES;
+}
+-(void)releaseSnowAt:(NSRect)edge delta:(NSPoint)delta {
+    for(int j=0;j<5;j++) {
+        NSUInteger k=nextPowder++%96;
+        powder[k].point=NSMakePoint(edge.origin.x+rand01()*edge.size.width,edge.origin.y+2);
+        powder[k].velocity=NSMakePoint(MAX(-200,MIN(200,delta.x*1.8))+(rand01()-.5)*40,18+rand01()*30+MAX(-20,MIN(55,delta.y)));
+        powder[k].life=.6+rand01()*.6;
+    }
+}
+-(void)advance:(double)dt {
+    _clock+=dt; CGFloat w=self.bounds.size.width,h=self.bounds.size.height;
+    NSPoint pointer=NSMakePoint(-10000,-10000);
+    if(self.window && (_season==Firefly || _season==Leaf)) {
+        pointer=[self convertPoint:[self.window convertPointFromScreen:NSEvent.mouseLocation] fromView:nil];
+        if(!NSPointInRect(pointer,self.bounds)) pointer=NSMakePoint(-10000,-10000);
+    }
+    CGFloat brush=hypot(pointer.x-lastPointer.x,pointer.y-lastPointer.y);
+    stillTime=brush>2?0:stillTime+dt; lastPointer=pointer;
+    for(int j=0;j<96;j++) if(powder[j].life>0){
+        powder[j].life-=dt; powder[j].velocity.y-=dt*98;
+        powder[j].point.x+=dt*powder[j].velocity.x; powder[j].point.y+=dt*powder[j].velocity.y;
+    }
+    for(int i=0;i<_count;i++) {
+        Particle *p=&particles[i]; CGFloat old=p->y;
+        CGFloat flutter=sin(_clock*(.8+p->speed*.4)+p->phase);
+        CGFloat wind=sin(_clock*.23)*13+sin(_clock*.51+p->y/170)*7;
+        switch (_season) {
+            case Snow: p->y-=dt*34*p->speed; p->x+=dt*(wind+8+flutter*15)*p->speed; break;
+            case Blossom: p->y-=dt*(21+7*flutter)*p->speed; p->x+=dt*(wind+flutter*35+10); break;
+            case Leaf: p->y-=dt*(32+17*cos(p->phase+_clock*1.5))*p->speed; p->x+=dt*(wind+flutter*53); break;
+            case Rain: p->y-=dt*325*p->speed; p->x-=dt*50*p->speed; break;
+            case Firefly: p->y+=dt*(sin(_clock*.71+p->phase)*11+sin(p->x*.01)*3);
+                p->x+=dt*(cos(_clock*.47+p->phase)*16+sin(p->y*.013)*7); break;
+            case Star: break; // Meteors have separate timed flights and static stars.
+        }
+        if(_season==Firefly || _season==Leaf) {
+            CGFloat dx=pointer.x-p->x,dy=pointer.y-p->y,distance=hypot(dx,dy);
+            if(_season==Firefly && stillTime>1.2 && distance<115) {
+                p->x+=(dx-22*cos(p->phase+_clock*.42))*dt*.65;
+                p->y+=(dy-15*sin(p->phase+_clock*.52))*dt*.65;
+            } else if(_season==Leaf && brush>2 && distance>1 && distance<66) {
+                CGFloat kick=MIN(brush,30)*(1-distance/66);
+                p->x-=kick*dx/distance; p->y-=kick*dy/distance;
+            }
+        }
+        if(_season==Snow) for(NSValue *v in _ledges) {
+            NSRect edge=v.rectValue;
+            if(old>=edge.origin.y && p->y<edge.origin.y && p->x>=NSMinX(edge) && p->x<=NSMaxX(edge)) {
+                NSString *k=NSStringFromRect(edge);
+                _depth[k]=@(MIN(5,[_depth[k] doubleValue]+.38));
+                p->y=h+3; p->x=rand01()*w; break;
+            }
+        }
+        if(p->y < -8 || p->y>h+9) { p->y=(_season==Firefly?rand01()*h:h+4); p->x=rand01()*w; }
+        if(p->x < -8) p->x=w+3; if(p->x>w+8) p->x=-3;
+    }
+    self.needsDisplay=YES;
+}
+-(void)drawVillage {
+    [NSGraphicsContext saveGraphicsState];
+    NSAffineTransform *transform=[NSAffineTransform transform];
+    [transform translateXBy:MAX(10,_leftInset+10) yBy:_floorY+8]; CGFloat scale=_artScale?:1.55;
+    [transform scaleBy:scale]; [transform concat];
+    NSImage *village=illustration(@"village.png"), *train=illustration(@"train.png");
+    NSGraphicsContext.currentContext.imageInterpolation=NSImageInterpolationHigh;
+    CGFloat span=(self.bounds.size.width-_leftInset-_rightInset)/scale;
+    CGFloat villageWidth=MIN(330,span*.55);
+    [village drawInRect:NSMakeRect(0,2,villageWidth,villageWidth*village.size.height/village.size.width) fromRect:NSZeroRect operation:NSCompositingOperationSourceOver fraction:1];
+    CGFloat trainWidth=MIN(190,span*.30);
+    CGFloat journey=span+trainWidth;
+    CGFloat x=fmod(_clock*23+trainWidth+span*.32,journey+120)-trainWidth;
+    // Slowly rising exhaust trails the engine while the wheels follow the desktop edge.
+    for(int puff=0;puff<6;puff++) {
+        CGFloat age=fmod(_clock*.65+puff/6.,1),diameter=2+8*age;
+        oval(NSMakeRect(x+trainWidth*.83-age*22,trainWidth*.28+age*23,diameter,diameter),rgb(0xd2d6d7,.17*(1-age)));
+    }
+    [train drawInRect:NSMakeRect(x,0,trainWidth,trainWidth*train.size.height/train.size.width) fromRect:NSZeroRect operation:NSCompositingOperationSourceOver fraction:1];
+    [NSGraphicsContext restoreGraphicsState];
+}
+-(void)drawRect:(NSRect)dirty {
+    [[NSColor clearColor] setFill]; NSRectFillUsingOperation(dirty,NSCompositingOperationCopy);
+    if(_season==Snow && _scenery) [self drawVillage];
+    if(_season==Snow) for(int j=0;j<96;j++) if(powder[j].life>0) {
+        NSPoint pt=powder[j].point;
+        oval(NSMakeRect(pt.x,pt.y,2.4,2.4),rgb(0xf5fbff,MIN(1,powder[j].life*2)));
+    }
+    for(NSValue *v in _ledges) {
+        NSRect r=v.rectValue; CGFloat d=[_depth[NSStringFromRect(r)] doubleValue];
+        if(_season==Snow && d>0) {
+            r.size.height=d; [rgb(0xe9f6ff,.91) setFill]; [[NSBezierPath bezierPathWithRoundedRect:r xRadius:2 yRadius:2] fill];
+        }
+    }
+    for(int i=0;i<_count;i++) {
+        Particle p=particles[i]; CGFloat x=p.x,y=p.y,r=p.r;
+        switch (_season) {
+            case Snow:
+                // Near flakes have a soft halo; distant flakes resolve as fine specks.
+                if(i%7==0) oval(NSMakeRect(x-r*.4,y-r*.4,r*1.8,r*1.8),rgb(0xe7eff8,.16));
+                oval(NSMakeRect(x,y,r,r),rgb(0xf5fbff,.48+.22*p.speed/1.5));
+                break;
+            case Rain: {
+                CGFloat ground=self.bounds.size.height*(.025+.18*p.phase/(2*M_PI));
+                if(y>=ground) line(NSMakePoint(x,y),NSMakePoint(x+1.8*p.speed,y+13*p.speed),.55+.55*p.speed,rgb(0xb8d9e7,.48));
+                else {
+                    CGFloat age=(ground-y)/(325*p.speed*.35);
+                    if(age<1) { CGFloat width=2+age*17;
+                        NSBezierPath *ring=[NSBezierPath bezierPathWithOvalInRect:NSMakeRect(x-width/2,ground-width*.13,width,width*.26)];
+                        [rgb(0xc3e7ee,.65*(1-age)) setStroke]; ring.lineWidth=.8; [ring stroke];
+                    }
+                }
+                break;
+            }
+            case Star: {
+                CGFloat twinkle=.4+.27*sin(_clock*.65+p.phase);
+                oval(NSMakeRect(x,y,r*.41,r*.41),rgb(0xffefcc,twinkle));
+                if(i>=MAX(2,_count/50)) break;
+                double cycle=6+p.phase, fraction=fmod(_clock+cycle*(i+.3)/MAX(2,_count/50),cycle);
+                if(fraction>1) break;
+                CGFloat headX=x-fraction*185,headY=y-fraction*105,alpha=sin(M_PI*fraction);
+                for(int j=0;j<7;j++) line(NSMakePoint(headX+j*6,headY+j*3.4),NSMakePoint(headX+(j+1)*6,headY+(j+1)*3.4),1.6-j*.16,rgb(0xffeac7,alpha*(1-j/7.)));
+                oval(NSMakeRect(headX-1,headY-1,2.8,2.8),rgb(0xfffcdd,alpha)); break;
+            }
+            case Firefly: {
+                CGFloat glow=.5+.45*sin(_clock*1.3+p.phase);
+                for(int halo=3;halo>=1;halo--){CGFloat d=halo*r*1.65;
+                    oval(NSMakeRect(x-d/2,y-d/2,d,d),rgb(0xe1e877,glow*.04));} oval(NSMakeRect(x-1.5,y-1.5,3,3),rgb(0xffed95,glow)); break;
+            }
+            case Blossom: case Leaf: {
+                [NSGraphicsContext saveGraphicsState]; NSAffineTransform *t=[NSAffineTransform transform];
+                [t translateXBy:x yBy:y]; [t rotateByDegrees:40*sin(_clock+p.phase)+p.phase*50]; [t concat];
+                BOOL pink=_season==Blossom;
+                NSBezierPath *blade=[NSBezierPath bezierPath]; CGFloat fold=.38+.62*fabs(sin(_clock*.95+p.phase));
+                [blade moveToPoint:NSMakePoint(-r*1.2,0)];
+                [blade curveToPoint:NSMakePoint(r*1.5,0) controlPoint1:NSMakePoint(-r*.9,r*fold*1.8) controlPoint2:NSMakePoint(r,r*fold)];
+                [blade curveToPoint:NSMakePoint(-r*1.2,0) controlPoint1:NSMakePoint(r*1.1,-r*fold) controlPoint2:NSMakePoint(-r*.5,-r*fold)];
+                [rgb(pink?(i%2?0xffc7d9:0xec99ad):(i%2?0xe5a34a:0xbc623d),.92) setFill]; [blade fill];
+                line(NSMakePoint(-r*1.2,0),NSMakePoint(r*.94,r*.09),.55,rgb(pink?0xf9e3de:0x794b30,.75));
+                [NSGraphicsContext restoreGraphicsState]; break;
+            }
+        }
+    }
+}
+@end
+#include "Gallery.inc"
+static NSString *const ThemeKey=@"SnowglobeTheme";
+static NSString *const AutoKey=@"FollowCalendar";
+static NSString *const HideKey=@"HideVillage";
+static NSString *const GiftType=@"org.snowglobe.card";
+@interface Controller : NSObject <NSApplicationDelegate,NSMenuDelegate>
+@property(strong) NSWindow *studio;
+@property(strong) Art *hero;
+@property(strong) NSTextField *sceneTitle;
+@property(strong) NSMutableArray<Tile *> *tiles;
+@property(strong) NSButton *calendar,*village,*pauseButton,*artSwitch;
+@property(strong) NSSlider *density;
+@property(strong) NSTextField *playbackStatus;
+@property(strong) NSStatusItem *status;
+@property(strong) NSMutableArray<NSWindow *> *panels;
+@property(strong) NSTimer *timer;
+@property double previous,nextSurvey;
+@property BOOL paused,asleep;
+@property Season active;
+@property(copy) NSString *pendingNote;
+@property BOOL validPendingCard;
+@property(strong) NSWindow *postcardWindow;
+-(void)choose:(id)sender;
+@end
+@implementation Controller
+#include "Studio.inc"
+-(void)applicationWillFinishLaunching:(NSNotification *)notification {
+    NSMenu *bar=[[NSMenu alloc] initWithTitle:@""];
+    NSMenu *application=[[NSMenu alloc] initWithTitle:@"Snowglobe"];
+    [bar addItem:[NSMenuItem new]];
+    bar.itemArray.firstObject.submenu=application;
+    [application addItemWithTitle:@"About Snowglobe" action:@selector(orderFrontStandardAboutPanel:) keyEquivalent:@""];
+    [application addItem:NSMenuItem.separatorItem];
+    [application addItemWithTitle:@"Hide Snowglobe" action:@selector(hide:) keyEquivalent:@"h"];
+    [application addItemWithTitle:@"Quit Snowglobe" action:@selector(terminate:) keyEquivalent:@"q"];
+    NSMenu *controls=[[NSMenu alloc] initWithTitle:@"Desktop"];
+    [bar addItemWithTitle:@"Desktop" action:nil keyEquivalent:@""].submenu=controls;
+    controls.delegate=self;
+    NSMenu *window=[[NSMenu alloc] initWithTitle:@"Window"];
+    [bar addItemWithTitle:@"Window" action:nil keyEquivalent:@""].submenu=window;
+    [self add:window title:@"Show Gallery" action:@selector(showStudio:)];
+    [window addItemWithTitle:@"Minimize" action:@selector(performMiniaturize:) keyEquivalent:@"m"];
+    [window addItemWithTitle:@"Close Window" action:@selector(performClose:) keyEquivalent:@"w"];
+    NSApp.mainMenu=bar;
+    NSApp.windowsMenu=window;
+}
+-(void)applicationDidFinishLaunching:(NSNotification *)n {
+    self.status=[NSStatusBar.systemStatusBar statusItemWithLength:NSSquareStatusItemLength];
+    self.status.button.image=[NSImage imageWithSystemSymbolName:@"snowflake" accessibilityDescription:@"Snowglobe"];
+    if (!self.status.button.image) self.status.button.title=@"❄";
+    [self.status.button setAccessibilityLabel:@"Snowglobe menu"];
+    self.status.button.toolTip=@"Snowglobe";
+    NSMenu *menu=[[NSMenu alloc] initWithTitle:@"Snowglobe"]; menu.delegate=self; self.status.menu=menu; self.status.button.image.template=YES;
+    [self.prefs registerDefaults:@{@"IllustratedDesktop":@YES}];
+    _paused=[self.prefs boolForKey:@"DesktopPaused"]; [self rebuild]; [self schedule]; [self showStudio:nil];
+    [NSNotificationCenter.defaultCenter addObserver:self selector:@selector(displayChanged:) name:NSApplicationDidChangeScreenParametersNotification object:nil];
+    NSNotificationCenter *ws=NSWorkspace.sharedWorkspace.notificationCenter;
+    [ws addObserver:self selector:@selector(sleep:) name:NSWorkspaceScreensDidSleepNotification object:nil];
+    [ws addObserver:self selector:@selector(wake:) name:NSWorkspaceScreensDidWakeNotification object:nil];
+    if(self.pendingNote) { if(_validPendingCard) [self presentPostcard:self.pendingNote]; else [self showNote:self.pendingNote]; self.pendingNote=nil; }
+}
+-(NSUserDefaults *)prefs {return NSUserDefaults.standardUserDefaults;}
+-(Season)selected {
+    NSInteger value=[self.prefs integerForKey:ThemeKey];
+    return [self.prefs boolForKey:AutoKey]?calendarSeason():(value>=0 && value<6?value:Snow);
+}
+-(void)rebuild {
+    for(NSWindow *w in _panels) [w orderOut:nil];
+    self.panels=[NSMutableArray array]; _active=self.selected;
+    if(_paused) { [self refreshStudio]; return; }
+    for(NSScreen *screen in NSScreen.screens) {
+        NSWindow *w=[[NSWindow alloc] initWithContentRect:screen.frame styleMask:NSWindowStyleMaskBorderless backing:NSBackingStoreBuffered defer:NO];
+        w.opaque=NO; w.backgroundColor=NSColor.clearColor; w.hasShadow=NO; w.ignoresMouseEvents=YES;
+        w.level=weatherLevel(); w.collectionBehavior=NSWindowCollectionBehaviorCanJoinAllSpaces|NSWindowCollectionBehaviorStationary|NSWindowCollectionBehaviorIgnoresCycle|NSWindowCollectionBehaviorFullScreenNone;
+        Scene *v=[[Scene alloc] initWithFrame:NSMakeRect(0,0,screen.frame.size.width,screen.frame.size.height)];
+        v.floorY=MAX(52,NSMinY(screen.visibleFrame)-NSMinY(screen.frame));
+        v.leftInset=MAX(0,NSMinX(screen.visibleFrame)-NSMinX(screen.frame)); v.rightInset=MAX(0,NSMaxX(screen.frame)-NSMaxX(screen.visibleFrame));
+        v.backdrop=[self.prefs boolForKey:@"IllustratedDesktop"]; v.intensity=[self.prefs doubleForKey:@"Intensity"]?:1; v.season=_active; v.scenery=![self.prefs boolForKey:HideKey]; [v reset];
+        NSView *surface=[[NSView alloc] initWithFrame:v.frame]; surface.wantsLayer=YES;
+        if(v.backdrop) {
+            Art *backdrop=[[Art alloc] initWithFrame:surface.bounds];
+            backdrop.season=_active; backdrop.wantsLayer=YES;
+            backdrop.layerContentsRedrawPolicy=NSViewLayerContentsRedrawOnSetNeedsDisplay;
+            [surface addSubview:backdrop];
+        }
+        v.wantsLayer=YES; [surface addSubview:v]; w.contentView=surface;
+        [_panels addObject:w]; [w orderFrontRegardless];
+    }
+    _nextSurvey=0; [self refreshStudio];
+}
+-(void)displayChanged:(NSNotification *)n { [self rebuild]; }
+-(void)sleep:(NSNotification *)n { _asleep=YES; [self schedule]; }
+-(void)wake:(NSNotification *)n { _asleep=NO; [self schedule]; }
+-(void)schedule {
+    [_timer invalidate]; self.timer=nil; _previous=CACurrentMediaTime();
+    if(_paused || _asleep) return;
+    self.timer=[NSTimer timerWithTimeInterval:1./24 target:self selector:@selector(tick:) userInfo:nil repeats:YES];
+    self.timer.tolerance=.009; [NSRunLoop.mainRunLoop addTimer:_timer forMode:NSRunLoopCommonModes];
+}
+-(void)survey {
+    NSArray *windows=CFBridgingRelease(CGWindowListCopyWindowInfo(kCGWindowListOptionOnScreenOnly|kCGWindowListExcludeDesktopElements,kCGNullWindowID));
+    CGFloat top=NSMaxY(NSScreen.screens.firstObject.frame);
+    for(NSWindow *w in _panels) {
+        Scene *v=(Scene *)w.contentView.subviews.lastObject; NSMutableArray *edges=[NSMutableArray array];
+        NSMutableArray<NSValue *> *occluders=[NSMutableArray array];
+        NSMutableDictionary *frames=[NSMutableDictionary dictionary];
+        for(NSDictionary *info in windows) {
+            if([info[(id)kCGWindowLayer] integerValue]!=0 || [info[(id)kCGWindowAlpha] doubleValue]<.1) continue;
+            CGRect b;
+            if(!CGRectMakeWithDictionaryRepresentation((__bridge CFDictionaryRef)info[(id)kCGWindowBounds],&b)) continue;
+            NSRect world=NSMakeRect(b.origin.x,top-CGRectGetMaxY(b),b.size.width,b.size.height);
+            NSRect visible=NSIntersectionRect(w.frame,world); if(NSIsEmptyRect(visible)) continue;
+            NSNumber *wid=info[(id)kCGWindowNumber];
+            if(!wid) continue;
+            NSRect local=NSOffsetRect(world,-NSMinX(w.frame),-NSMinY(w.frame));
+            frames[wid]=[NSValue valueWithRect:local];
+            NSValue *previous=v.windowFrames[wid];
+            if(previous) {
+                NSRect old=previous.rectValue;
+                NSPoint delta=NSMakePoint(NSMinX(local)-NSMinX(old),NSMaxY(local)-NSMaxY(old));
+                if(hypot(delta.x,delta.y)>3) for(NSString *key in v.depth.allKeys) {
+                    NSRect strip=NSRectFromString(key);
+                    if(fabs(NSMaxY(old)-strip.origin.y)<1 && NSMidX(strip)>=NSMinX(old) && NSMidX(strip)<=NSMaxX(old)) {
+                        [v releaseSnowAt:strip delta:delta]; [v.depth removeObjectForKey:key];
+                    }
+                }
+            }
+            CGFloat y=NSMaxY(world);
+            if(y<NSMaxY(w.frame)-4 && y>NSMinY(w.frame) && b.size.width>40) {
+                for(CGFloat x=NSMinX(visible);x<NSMaxX(visible);x+=20) {
+                    NSRect strip=NSMakeRect(x,y-1,MIN(20,NSMaxX(visible)-x),2);
+                    BOOL covered=NO; for(NSValue *o in occluders) if(NSIntersectsRect(strip,o.rectValue)){covered=YES;break;}
+                    if(!covered) [edges addObject:[NSValue valueWithRect:NSMakeRect(x-NSMinX(w.frame),y-NSMinY(w.frame),strip.size.width,1)]];
+                }
+            }
+            [occluders addObject:[NSValue valueWithRect:visible]];
+        }
+        v.windowFrames=frames; v.ledges=edges;
+        NSMutableSet *valid=[NSMutableSet set]; for(NSValue *e in edges) [valid addObject:NSStringFromRect(e.rectValue)];
+        for(NSString *key in v.depth.allKeys) if(![valid containsObject:key]) [v.depth removeObjectForKey:key];
+    }
+}
+-(void)tick:(NSTimer *)t {
+    double now=CACurrentMediaTime(),dt=MIN(.12,now-_previous); _previous=now;
+    if(now>=_nextSurvey) {
+        for(NSWindow *w in _panels) {
+            NSScreen *screen=w.screen; if(!screen) continue; Scene *v=(Scene *)w.contentView.subviews.lastObject;
+            v.floorY=MAX(52,NSMinY(screen.visibleFrame)-NSMinY(screen.frame));
+            v.leftInset=MAX(0,NSMinX(screen.visibleFrame)-NSMinX(screen.frame));
+            v.rightInset=MAX(0,NSMaxX(screen.frame)-NSMaxX(screen.visibleFrame));
+        }
+        if(_active!=self.selected) [self rebuild];
+        if(_active==Snow && [_panels indexOfObjectPassingTest:^BOOL(NSWindow *window, NSUInteger idx, BOOL *stop) {return (window.occlusionState & NSWindowOcclusionStateVisible)!=0;}]!=NSNotFound) [self survey]; _nextSurvey=now+(_active==Snow?.4:1);
+    }
+    for(NSWindow *w in _panels) if(w.occlusionState & NSWindowOcclusionStateVisible) [(Scene *)w.contentView.subviews.lastObject advance:dt];
+    if (_studio.isVisible && !_studio.isMiniaturized && (_studio.occlusionState & NSWindowOcclusionStateVisible)) [_hero.weather advance:dt];
+}
+-(NSMenuItem *)add:(NSMenu *)m title:(NSString *)title action:(SEL)action {
+    NSMenuItem *i=[m addItemWithTitle:title action:action keyEquivalent:@""]; i.target=self; return i;
+}
+-(void)menuNeedsUpdate:(NSMenu *)m {
+    [m removeAllItems];
+    [self add:m title:_paused?@"Resume desktop effects":@"Pause desktop effects" action:@selector(pause:)];
+    [self add:m title:@"Open Snowglobe…" action:@selector(showStudio:)]; [m addItem:NSMenuItem.separatorItem];
+    for(NSInteger n=0;n<6;n++) {
+        NSMenuItem *i=[self add:m title:names()[n] action:@selector(choose:)]; i.tag=n; i.state=n==_active;
+    }
+    [m addItem:NSMenuItem.separatorItem];
+    [self add:m title:@"Follow the calendar" action:@selector(autoSeason:)].state=[self.prefs boolForKey:AutoKey];
+    [self add:m title:@"Use illustrated wallpaper" action:@selector(artwork:)].state=[self.prefs boolForKey:@"IllustratedDesktop"];
+    [self add:m title:@"Show miniature village and train" action:@selector(scenery:)].state=![self.prefs boolForKey:HideKey];
+    [m addItem:NSMenuItem.separatorItem];
+    [self add:m title:@"Write a gift postcard…" action:@selector(writeGift:)];
+    [self add:m title:@"Open a postcard…" action:@selector(readGift:)];
+    [self add:m title:@"Quit Snowglobe" action:@selector(quit:)];
+}
+-(void)choose:(NSMenuItem *)i { [self.prefs setBool:NO forKey:AutoKey]; [self.prefs setInteger:i.tag forKey:ThemeKey]; [self rebuild]; }
+-(void)autoSeason:(id)i { [self.prefs setBool:![self.prefs boolForKey:AutoKey] forKey:AutoKey]; [self rebuild]; }
+-(void)artwork:(id)i { [self.prefs setBool:![self.prefs boolForKey:@"IllustratedDesktop"] forKey:@"IllustratedDesktop"]; [self rebuild]; }
+-(void)scenery:(id)i { [self.prefs setBool:![self.prefs boolForKey:HideKey] forKey:HideKey]; [self rebuild]; }
+-(void)pause:(id)i { _paused=!_paused; [self.prefs setBool:_paused forKey:@"DesktopPaused"]; [self rebuild]; [self schedule]; }
+-(void)quit:(id)i { [NSApp terminate:nil]; }
+-(void)showNote:(NSString *)message {
+    [NSApp activateIgnoringOtherApps:YES]; NSAlert *a=[NSAlert new]; a.messageText=@"Snowglobe"; a.informativeText=message; [a runModal];
+}
+-(void)presentPostcard:(NSString *)message {
+    [_postcardWindow close];
+    _postcardWindow=[[NSWindow alloc] initWithContentRect:NSMakeRect(0,0,530,440) styleMask:NSWindowStyleMaskTitled|NSWindowStyleMaskClosable backing:NSBackingStoreBuffered defer:NO];
+    _postcardWindow.releasedWhenClosed=NO; _postcardWindow.title=@"A Snowglobe postcard";
+    _postcardWindow.backgroundColor=rgb(0xfffbef,1);
+    NSView *content=_postcardWindow.contentView; content.wantsLayer=YES;
+    Art *picture=[[Art alloc] initWithFrame:NSMakeRect(0,216,530,224)]; picture.season=_active; [content addSubview:picture];
+    NSTextField *title=label(content,names()[_active],24,NSFontWeightSemibold,0x284435,NSMakeRect(25,165,480,35));
+    title.font=[NSFont fontWithName:@"Georgia-Bold" size:23]?:title.font;
+    NSScrollView *scroll=[[NSScrollView alloc] initWithFrame:NSMakeRect(25,21,480,137)];
+    scroll.drawsBackground=NO; scroll.hasVerticalScroller=YES; scroll.autohidesScrollers=YES;
+    NSTextView *note=[[NSTextView alloc] initWithFrame:NSMakeRect(0,0,470,137)]; note.editable=NO; note.drawsBackground=NO; note.verticallyResizable=YES; note.horizontallyResizable=NO;
+    note.textContainer.widthTracksTextView=YES; note.textContainer.lineFragmentPadding=0;
+    note.font=[NSFont fontWithName:@"Georgia" size:17]; note.textColor=rgb(0x32493d,1); note.string=message;
+    scroll.documentView=note; [content addSubview:scroll];
+    if(_active==Snow && !NSWorkspace.sharedWorkspace.accessibilityDisplayShouldReduceMotion){
+        NSImageView *train=[NSImageView imageViewWithImage:illustration(@"train.png")]; train.frame=NSMakeRect(350,218,150,45);
+        [content addSubview:train]; train.wantsLayer=YES;
+        CABasicAnimation *arrival=[CABasicAnimation animationWithKeyPath:@"transform.translation.x"]; arrival.fromValue=@(-515); arrival.toValue=@0; arrival.duration=2.2;
+        arrival.timingFunction=[CAMediaTimingFunction functionWithName:kCAMediaTimingFunctionEaseOut]; [train.layer addAnimation:arrival forKey:@"arrival"];
+    }
+    [_postcardWindow center]; [_postcardWindow makeKeyAndOrderFront:nil]; [NSApp activateIgnoringOtherApps:YES];
+}
+-(void)writeGift:(id)sender {
+    [NSApp activateIgnoringOtherApps:YES]; NSAlert *a=[NSAlert new]; a.messageText=@"Write a postcard";
+    a.informativeText=[NSString stringWithFormat:@"Send %@ to someone’s Mac. Add a note of up to 500 characters, then save the card to share.",names()[_active]];
+    NSTextField *f=[[NSTextField alloc] initWithFrame:NSMakeRect(0,0,320,60)]; f.stringValue=_active==Snow?@"A snowy little village for your desk. Merry Christmas!":@""; f.placeholderString=@"Write something for the person opening this scene…";
+    f.cell.wraps=YES; f.cell.scrollable=NO; a.accessoryView=f; [a addButtonWithTitle:@"Continue"]; [a addButtonWithTitle:@"Cancel"];
+    [a.window setInitialFirstResponder:f]; if([a runModal]!=NSAlertFirstButtonReturn) return;
+    NSString *note=[f.stringValue stringByTrimmingCharactersInSet:NSCharacterSet.whitespaceAndNewlineCharacterSet];
+    if(!note.length || note.length>500){[self showNote:@"Please use a note between 1 and 500 characters."];return;}
+    NSSavePanel *p=NSSavePanel.savePanel; p.allowedContentTypes=@[[UTType typeWithIdentifier:GiftType]]; p.nameFieldStringValue=@"A little season.snowglobe";
+    if([p runModal]!=NSModalResponseOK) return;
+    NSData *data=[NSJSONSerialization dataWithJSONObject:@{@"version":@1,@"theme":@(_active),@"note":note} options:NSJSONWritingPrettyPrinted error:nil];
+    NSError *error=nil; if(![data writeToURL:p.URL options:NSDataWritingAtomic error:&error]) [self showNote:error.localizedDescription];
+}
+-(void)readGift:(id)sender {
+    [NSApp activateIgnoringOtherApps:YES]; NSOpenPanel *p=NSOpenPanel.openPanel; p.allowedContentTypes=@[[UTType typeWithIdentifier:GiftType],[UTType typeWithFilenameExtension:@"seasonpost"]];
+    if([p runModal]==NSModalResponseOK) [self application:NSApp openFile:p.URL.path];
+}
+-(BOOL)application:(NSApplication *)app openFile:(NSString *)path {
+    NSDictionary *attrs=[NSFileManager.defaultManager attributesOfItemAtPath:path error:nil];
+    NSData *data=([attrs[NSFileType] isEqual:NSFileTypeRegular] && [attrs[NSFileSize] unsignedLongLongValue]<=8192)?[NSData dataWithContentsOfFile:path]:nil;
+    id gift=data?[NSJSONSerialization JSONObjectWithData:data options:0 error:nil]:nil;
+    NSString *msg=@"This file could not be opened as a Snowglobe postcard.";
+    BOOL valid=[gift isKindOfClass:NSDictionary.class] && [gift[@"version"] isEqual:@1] && [gift[@"theme"] isKindOfClass:NSNumber.class] && [gift[@"note"] isKindOfClass:NSString.class] && [gift[@"note"] length]>0 && [gift[@"note"] length]<=500 && [gift[@"theme"] integerValue]>=0 && [gift[@"theme"] integerValue]<6;
+    if(valid) { [self.prefs setInteger:[gift[@"theme"] integerValue] forKey:ThemeKey]; [self.prefs setBool:NO forKey:AutoKey]; msg=gift[@"note"]; if(_panels) { [self rebuild]; } }
+    if(_status) { if(valid) [self presentPostcard:msg]; else [self showNote:msg]; }
+    else {self.pendingNote=msg; _validPendingCard=valid;} return valid;
+}
+@end
+int main(int argc,const char **argv) {
+    @autoreleasepool {
+        if(argc==3 && !strcmp(argv[1],"--preview")) {
+            const size_t width=1100,height=420;
+            CGColorSpaceRef cs=CGColorSpaceCreateDeviceRGB();
+            CGContextRef ctx=CGBitmapContextCreate(NULL,width,height,8,width*4,cs,kCGImageAlphaPremultipliedLast|kCGBitmapByteOrder32Big);
+            NSGraphicsContext.currentContext=[NSGraphicsContext graphicsContextWithCGContext:ctx flipped:NO];
+            NSRect frame=NSMakeRect(0,0,width,height);
+            Scene *view=[[Scene alloc] initWithFrame:frame]; view.season=Snow; view.scenery=YES; view.artScale=2.2; [view reset];
+            // Render the actual particles and village onto a transparent layer above the gallery landscape.
+            drawLandscape(frame,sceneArt(Snow)); CGContextBeginTransparencyLayer(ctx,NULL); [view drawRect:frame]; CGContextEndTransparencyLayer(ctx);
+            CGImageRef image=CGBitmapContextCreateImage(ctx); NSBitmapImageRep *rep=[[NSBitmapImageRep alloc] initWithCGImage:image];
+            BOOL ok=[[rep representationUsingType:NSBitmapImageFileTypePNG properties:@{}] writeToFile:[NSString stringWithUTF8String:argv[2]] atomically:YES];
+            CGImageRelease(image);CGContextRelease(ctx);CGColorSpaceRelease(cs);return ok?0:1;
+        }
+        if(argc==2 && !strcmp(argv[1],"--smoke-test")) {
+            for(Season s=Snow;s<=Star;s++) if(!sceneArt(s) || !thumbnail(s) || thumbnail(s).size.width>192) return 3;
+            if(!illustration(@"village.png") || !illustration(@"train.png")) return 3;
+            if(weatherLevel()>=CGWindowLevelForKey(kCGDesktopIconWindowLevelKey) || weatherLevel()>=NSNormalWindowLevel || weatherLevel()<=CGWindowLevelForKey(kCGDesktopWindowLevelKey)) return 2;
+            NSLog(@"Wallpaper %d < artwork %ld < desktop icons %d < apps %ld",CGWindowLevelForKey(kCGDesktopWindowLevelKey),(long)weatherLevel(),CGWindowLevelForKey(kCGDesktopIconWindowLevelKey),(long)NSNormalWindowLevel);
+            for(Season s=Snow;s<=Star;s++) {
+                Scene *v=[[Scene alloc] initWithFrame:NSMakeRect(0,0,680,400)]; v.season=s; v.scenery=YES; [v reset];
+                v.ledges=@[[NSValue valueWithRect:NSMakeRect(0,120,680,1)]];
+                for(int i=0;i<180;i++) [v advance:1./24];
+                CGColorSpaceRef cs=CGColorSpaceCreateDeviceRGB();
+                CGContextRef ctx=CGBitmapContextCreate(NULL,680,400,8,680*4,cs,kCGImageAlphaPremultipliedLast|kCGBitmapByteOrder32Big);
+                [NSGraphicsContext saveGraphicsState];
+                NSGraphicsContext.currentContext=[NSGraphicsContext graphicsContextWithCGContext:ctx flipped:NO];
+                [v drawRect:v.bounds];
+                [NSGraphicsContext restoreGraphicsState];
+                unsigned char *pixels=CGBitmapContextGetData(ctx); NSUInteger visible=0;
+                for(int i=0;i<680*400;i++) if(pixels[i*4+3]>26) visible++;
+                CGContextRelease(ctx); CGColorSpaceRelease(cs);
+                if(!visible || (s==Snow && !v.depth.count)) return 1;
+                NSLog(@"%@: %lu rendered pixels", names()[s],visible);
+            }
+            return 0;
+        }
+        [NSApplication sharedApplication]; [NSApp setActivationPolicy:NSApplicationActivationPolicyRegular]; __attribute__((objc_precise_lifetime)) Controller *delegate=[Controller new]; NSApp.delegate=delegate;
+        [NSApp run]; (void)delegate; return 0;
+    }
+}
