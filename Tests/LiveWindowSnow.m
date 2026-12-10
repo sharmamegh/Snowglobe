@@ -29,7 +29,7 @@
     CGFloat x=NSMidX(screen)-230,y=NSMidY(screen)-100;
     self.rearWindow=[self testWindow:NSMakeRect(x,y,430,170) title:@"Snowglobe test • rear"];
     self.frontWindow=[self testWindow:NSMakeRect(x+55,y-15,440,225) title:@"Snowglobe test • front"];
-    self.active=Snow; self.snowRims=[NSMutableDictionary dictionary];
+    self.falls=[NSMutableArray array]; self.active=Snow; self.snowRims=[NSMutableDictionary dictionary];
     NSWindow *desktop=[[NSWindow alloc] initWithContentRect:screen styleMask:NSWindowStyleMaskBorderless backing:NSBackingStoreBuffered defer:NO];
     desktop.level=weatherLevel(); desktop.opaque=NO; desktop.backgroundColor=NSColor.clearColor; desktop.ignoresMouseEvents=YES;
     desktop.collectionBehavior=NSWindowCollectionBehaviorStationary|NSWindowCollectionBehaviorIgnoresCycle;
@@ -71,8 +71,27 @@
         // Ordering changes reach WindowServer asynchronously.
         [NSRunLoop.currentRunLoop runUntilDate:[NSDate dateWithTimeIntervalSinceNow:.4]];
         [self survey];
-        ok=ok && [self rimFor:self.rearWindow]==rear && rear.visible && !strip.covers.count && ![self rimFor:self.frontWindow];
+        ok=ok && [self rimFor:self.rearWindow]==rear && rear.visible && !strip.covers.count && ![self rimFor:self.frontWindow].visible;
         [result appendFormat:@"Same rear bank revealed after front ordered out: %d.\n",ok];
+        NSData *settled=[strip.depths copy];
+        [self.rearWindow makeKeyAndOrderFront:nil]; [self survey];
+        ok=ok && [strip.depths isEqual:settled] && !self.falls.count;
+        NSPoint pos=self.rearWindow.frame.origin;
+        [self.rearWindow setFrameOrigin:NSMakePoint(pos.x+1,pos.y)];
+        [NSRunLoop.currentRunLoop runUntilDate:[NSDate dateWithTimeIntervalSinceNow:.11]]; [self survey];
+        ok=ok && [strip.depths isEqual:settled] && !self.falls.count;
+        [self.rearWindow setFrameOrigin:NSMakePoint(pos.x-64,pos.y)];
+        [NSRunLoop.currentRunLoop runUntilDate:[NSDate dateWithTimeIntervalSinceNow:.11]]; [self survey];
+        SnowFall *cloud=(SnowFall *)self.falls.lastObject.contentView;
+        ok=ok && cloud.window.visible && cloud.flakes.length && ![strip.depths isEqual:settled];
+        const float *before=settled.bytes,*after=strip.depths.bytes;
+        for(NSUInteger i=0;i<settled.length/sizeof(float);i++) if(after[i]<before[i]*.60) ok=NO;
+        if(cloud.flakes.length) {
+            const LooseFlake *f=cloud.flakes.bytes; CGFloat y=f[0].p.y;
+            for(int i=0;i<12;i++) [cloud step:1./24];
+            ok=ok && f[0].p.y<y;
+        }
+        [result appendFormat:@"Focus, gentle movement, partial release and falling trajectory: %d.\n",ok];
     }
     if(!ok) [result appendString:self.trace];
     [result appendString:ok?@"PASS\n":@"FAIL\n"];

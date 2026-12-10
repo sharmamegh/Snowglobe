@@ -320,6 +320,7 @@ static NSString *const GiftType=@"org.snowglobe.card";
 @property(strong) NSStatusItem *status;
 @property(strong) NSMutableArray<NSWindow *> *panels;
 @property(strong) NSMutableDictionary<NSString *, RimWindow *> *snowRims;
+@property(strong) NSMutableArray<RimWindow *> *falls;
 @property(strong) NSTimer *timer;
 @property double previous,nextSurvey;
 @property BOOL paused,asleep;
@@ -374,6 +375,8 @@ static NSString *const GiftType=@"org.snowglobe.card";
 -(void)rebuild {
     for(RimWindow *rim in _snowRims.allValues) [rim orderOut:nil];
     self.snowRims=[NSMutableDictionary dictionary];
+    for(NSWindow *fall in _falls) [fall orderOut:nil];
+    self.falls=[NSMutableArray array];
     for(NSWindow *w in _panels) [w orderOut:nil];
     self.panels=[NSMutableArray array]; _active=self.selected;
     if(_paused) { [self refreshStudio]; return; }
@@ -427,17 +430,39 @@ static NSString *const GiftType=@"org.snowglobe.card";
     SnowStrip *view=(SnowStrip *)rim.contentView;
     NSPoint delta=NSMakePoint(NSMinX(world)-NSMinX(rim.ownerFrame),NSMaxY(world)-NSMaxY(rim.ownerFrame));
     CGFloat offset=NSMinX(strip)-NSMinX(world);
-    if(hypot(delta.x,delta.y)>.5 || fabs(view.originOnWindow-offset)>.5) {
-        const float *depth=view.depths.bytes;
-        for(NSUInteger i=0;i<view.depths.length/sizeof(float);i+=4) {
+    double now=CACurrentMediaTime(), dt=MAX(.04,MIN(.35,now-rim.lastSeen));
+    NSPoint velocity=NSMakePoint(delta.x/dt,delta.y/dt);
+    CGFloat impulse=hypot(velocity.x-rim.lastVelocity.x,velocity.y-rim.lastVelocity.y);
+    BOOL continuous=rim.lastSeen && now-rim.lastSeen<.4;
+    if(continuous && hypot(delta.x,delta.y)>4 && impulse>140 && rim.visible) {
+        CGFloat fraction=MIN(.38,(impulse-140)/1800);
+        NSRect area=NSIntersectionRect(screen.frame,NSInsetRect(NSOffsetRect(rim.frame,0,-64),-100,-76));
+        NSMutableData *flakes=[NSMutableData data]; float *depth=view.depths.mutableBytes;
+        for(NSUInteger i=0;i<view.depths.length/sizeof(float);i+=3) {
             CGFloat x=i*SnowStep;
-            if(depth[i]<.2 || x>=NSWidth(view.bounds)) continue;
-            BOOL hidden=NO;
-            for(NSValue *c in view.covers) if(NSPointInRect(NSMakePoint(x,1),c.rectValue)) { hidden=YES; break; }
-            if(!hidden) [scene shedAt:NSMakePoint(NSMinX(rim.frame)-NSMinX(desktop.frame)+x,NSMinY(rim.frame)-NSMinY(desktop.frame)+depth[i]) delta:delta size:depth[i]];
+            if(x>=NSWidth(view.bounds) || depth[i]<.6) continue;
+            CGFloat y=[view baseAt:x]+[view heightAt:x depth:depth[i]];
+            NSPoint local=NSMakePoint(x,y); BOOL hidden=NO;
+            for(NSValue *mask in view.covers) if(NSPointInRect(local,mask.rectValue)) {hidden=YES;break;}
+            if(hidden || rand01()>.68) continue;
+            CGFloat lost=depth[i]*fraction;
+            for(NSUInteger j=i;j<MIN(i+3,view.depths.length/sizeof(float));j++) depth[j]*=1-fraction;
+            LooseFlake f={.p=NSMakePoint(NSMinX(rim.frame)+x-NSMinX(area),NSMinY(rim.frame)+y-NSMinY(area)),
+                .v=NSMakePoint(MAX(-118,MIN(118,rim.lastVelocity.x*.25))+(rand01()-.5)*30,12+rand01()*24),
+                .radius=MIN(3,.55+sqrt(lost)*.6),.life=.65+rand01()*.45};
+            [flakes appendBytes:&f length:sizeof f];
         }
-        memset(view.depths.mutableBytes,0,view.depths.length); view.needsDisplay=YES;
+        if(flakes.length && !NSIsEmptyRect(area)) {
+            RimWindow *fall=[[RimWindow alloc] initWithContentRect:area styleMask:NSWindowStyleMaskBorderless|NSWindowStyleMaskNonactivatingPanel backing:NSBackingStoreBuffered defer:NO];
+            fall.opaque=NO; fall.backgroundColor=NSColor.clearColor; fall.hasShadow=NO;
+            fall.ignoresMouseEvents=YES; fall.hidesOnDeactivate=NO; fall.level=rim.level;
+            fall.collectionBehavior=rim.collectionBehavior; fall.excludedFromWindowsMenu=YES;
+            SnowFall *cloud=[[SnowFall alloc] initWithFrame:NSMakeRect(0,0,NSWidth(area),NSHeight(area))];
+            cloud.flakes=flakes; fall.contentView=cloud; [_falls addObject:fall]; [fall orderFrontRegardless];
+            view.needsDisplay=YES;
+        }
     }
+    rim.lastSeen=now; rim.lastVelocity=velocity;
     view.originOnWindow=offset; rim.ownerFrame=world;
     if(!NSEqualRects(strip,rim.frame)) [rim setFrame:strip display:YES];
     BOOL covered=[view maskBehind:covers inFrame:strip];
@@ -494,7 +519,8 @@ static NSString *const GiftType=@"org.snowglobe.card";
         [v updateLedges:edges frames:frames];
     }
     for(NSString *key in _snowRims.allKeys) if(![seen containsObject:key]) {
-        [_snowRims[key] orderOut:nil]; [_snowRims removeObjectForKey:key];
+        RimWindow *missing=_snowRims[key]; [missing orderOut:nil];
+        if(CACurrentMediaTime()-missing.lastSeen>1.2) [_snowRims removeObjectForKey:key];
     }
 }
 -(void)tick:(NSTimer *)t {
@@ -510,6 +536,8 @@ static NSString *const GiftType=@"org.snowglobe.card";
         if(landsOnSurfaces(_active)) [self survey];
         _nextSurvey=now+(_active==Snow?.1:.32);
     }
+    for(RimWindow *fall in _falls.reverseObjectEnumerator.allObjects)
+        if(![(SnowFall *)fall.contentView step:dt]) { [fall orderOut:nil]; [_falls removeObject:fall]; }
     if(_snowRims.count) {
         CGFloat intensity=[self.prefs doubleForKey:@"Intensity"]?:1;
         for(RimWindow *rim in _snowRims.allValues)

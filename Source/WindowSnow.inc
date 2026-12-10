@@ -136,9 +136,36 @@ typedef struct {CGFloat x, y, speed, radius, drift; BOOL active;} LandingFlake;
 
 @interface RimWindow : NSPanel
 @property NSRect ownerFrame;
+@property double lastSeen;
+@property NSPoint lastVelocity;
 @end
 @implementation RimWindow
 -(BOOL)canBecomeKeyWindow { return NO; }
 -(BOOL)canBecomeMainWindow { return NO; }
 -(NSRect)constrainFrameRect:(NSRect)frame toScreen:(NSScreen *)screen { return frame; }
+@end
+
+// A short-lived click-through panel keeps released snow in screen coordinates
+// while the supporting window continues moving underneath it.
+typedef struct { NSPoint p,v; CGFloat radius,life; } LooseFlake;
+@interface SnowFall : NSView
+@property(strong) NSMutableData *flakes;
+@end
+@implementation SnowFall
+-(BOOL)isOpaque { return NO; }
+-(BOOL)step:(CGFloat)dt {
+    BOOL alive=NO; LooseFlake *f=self.flakes.mutableBytes;
+    for(NSUInteger i=0;i<self.flakes.length/sizeof(*f);i++) {
+        if((f[i].life-=dt)<=0) continue;
+        f[i].v.y-=185*dt; f[i].v.x*=exp(-1.4*dt);
+        f[i].p.x+=f[i].v.x*dt; f[i].p.y+=f[i].v.y*dt; alive=YES;
+    }
+    self.needsDisplay=YES; return alive;
+}
+-(void)drawRect:(NSRect)dirty {
+    [NSColor.clearColor setFill]; NSRectFillUsingOperation(dirty,NSCompositingOperationCopy);
+    const LooseFlake *f=self.flakes.bytes;
+    for(NSUInteger i=0;i<self.flakes.length/sizeof(*f);i++) if(f[i].life>0)
+        oval(NSMakeRect(f[i].p.x,f[i].p.y,f[i].radius*2,f[i].radius*1.7),rgb(0xeef6fc,MIN(.96,f[i].life*3)));
+}
 @end
