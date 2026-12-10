@@ -331,6 +331,7 @@ static NSString *const ThemeKey=@"SnowglobeTheme";
 static NSString *const AutoKey=@"FollowCalendar";
 static NSString *const HideKey=@"HideVillage";
 static NSString *const GiftType=@"org.snowglobe.card";
+static NSString *const WeatherFreeKey=@"WeatherFreeApps";
 @interface Controller : NSObject <NSApplicationDelegate,NSMenuDelegate>
 @property(strong) NSWindow *studio;
 @property(strong) Art *hero;
@@ -521,6 +522,11 @@ static NSString *const GiftType=@"org.snowglobe.card";
     NSArray *windows=CFBridgingRelease(CGWindowListCopyWindowInfo(kCGWindowListOptionOnScreenOnly|kCGWindowListExcludeDesktopElements,kCGNullWindowID));
     NSMutableSet *seen=[NSMutableSet set];
     CGFloat top=NSMaxY(NSScreen.screens.firstObject.frame);
+    NSArray *weatherFree=[self.prefs arrayForKey:WeatherFreeKey];
+    NSMutableSet<NSNumber *> *sheltered=[NSMutableSet set];
+    if(weatherFree.count) for(NSRunningApplication *app in NSWorkspace.sharedWorkspace.runningApplications)
+        if(app.bundleIdentifier && [weatherFree containsObject:app.bundleIdentifier]) [sheltered addObject:@(app.processIdentifier)];
+    pid_t me=NSProcessInfo.processInfo.processIdentifier;
     for(NSWindow *w in _panels) {
         Scene *v=(Scene *)w.contentView.subviews.lastObject; NSMutableArray *edges=[NSMutableArray array];
         NSMutableArray<NSValue *> *occluders=[NSMutableArray array];
@@ -528,15 +534,19 @@ static NSString *const GiftType=@"org.snowglobe.card";
         for(NSDictionary *info in windows) {
             NSInteger layer=[info[(id)kCGWindowLayer] integerValue];
             if(layer!=0 || [info[(id)kCGWindowAlpha] doubleValue]<.1) continue;
+            // Apps keep invisible helper windows in this list; WindowServer leaves them unmarked.
+            if(![info[(id)kCGWindowIsOnscreen] boolValue]) continue;
             CGRect b;
             if(!CGRectMakeWithDictionaryRepresentation((__bridge CFDictionaryRef)info[(id)kCGWindowBounds],&b)) continue;
             NSRect world=NSMakeRect(b.origin.x,top-CGRectGetMaxY(b),b.size.width,b.size.height);
             NSRect visible=NSIntersectionRect(w.frame,world); if(NSIsEmptyRect(visible)) continue;
             NSNumber *wid=info[(id)kCGWindowNumber];
             if(!wid) continue;
+            pid_t owner=[info[(id)kCGWindowOwnerPID] intValue];
+            if(owner==me && wid.integerValue!=_studio.windowNumber && wid.integerValue!=_postcardWindow.windowNumber) continue;
             NSRect local=NSOffsetRect(world,-NSMinX(w.frame),-NSMinY(w.frame));
             frames[wid]=[NSValue valueWithRect:local];
-            if(NSWidth(world)>40) [self surveySnowWindow:wid frame:world display:w covers:occluders seen:seen scene:v];
+            if(NSWidth(world)>40 && ![sheltered containsObject:@(owner)]) [self surveySnowWindow:wid frame:world display:w covers:occluders seen:seen scene:v];
             [occluders addObject:[NSValue valueWithRect:visible]];
         }
         [edges addObject:ledge(NSMakeRect(0,0,w.frame.size.width,1),0)];
@@ -604,6 +614,17 @@ static NSString *const GiftType=@"org.snowglobe.card";
     [self add:m title:@"Accumulate on windows" action:@selector(toggleAccumulation:)].state=![self.prefs boolForKey:@"ClearWindows"];
     [self add:m title:@"Deeper snowbanks" action:@selector(toggleDepth:)].state=[self.prefs boolForKey:@"DeepSnow"];
     [self add:m title:@"Shake snow loose" action:@selector(toggleShedding:)].state=![self.prefs boolForKey:@"HoldSnow"];
+    NSMenu *sheltered=[[NSMenu alloc] initWithTitle:@"Keep weather off"];
+    NSArray *weatherFree=[self.prefs arrayForKey:WeatherFreeKey];
+    NSMutableDictionary<NSString *,NSString *> *apps=[NSMutableDictionary dictionary];
+    for(NSRunningApplication *app in NSWorkspace.sharedWorkspace.runningApplications)
+        if(app.activationPolicy==NSApplicationActivationPolicyRegular && app.bundleIdentifier && app.localizedName &&
+           ![app.bundleIdentifier isEqual:NSBundle.mainBundle.bundleIdentifier]) apps[app.bundleIdentifier]=app.localizedName;
+    for(NSString *bundle in [apps keysSortedByValueUsingSelector:@selector(localizedCaseInsensitiveCompare:)]) {
+        NSMenuItem *item=[self add:sheltered title:apps[bundle] action:@selector(toggleWeatherFree:)];
+        item.representedObject=bundle; item.state=[weatherFree containsObject:bundle];
+    }
+    [m addItemWithTitle:@"Keep weather off" action:nil keyEquivalent:@""].submenu=sheltered;
     [self add:m title:@"Use illustrated wallpaper" action:@selector(artwork:)].state=[self.prefs boolForKey:@"IllustratedDesktop"];
     [self add:m title:@"Show miniature village and train" action:@selector(scenery:)].state=![self.prefs boolForKey:HideKey];
     [m addItem:NSMenuItem.separatorItem];
@@ -620,6 +641,11 @@ static NSString *const GiftType=@"org.snowglobe.card";
     [self.prefs setBool:![self.prefs boolForKey:@"ClearWindows"] forKey:@"ClearWindows"]; [self rebuild];
 }
 -(void)toggleDepth:(id)sender { [self.prefs setBool:![self.prefs boolForKey:@"DeepSnow"] forKey:@"DeepSnow"]; _nextSurvey=0; }
+-(void)toggleWeatherFree:(NSMenuItem *)item {
+    NSMutableArray *off=[[self.prefs arrayForKey:WeatherFreeKey] mutableCopy]?:[NSMutableArray array];
+    if([off containsObject:item.representedObject]) [off removeObject:item.representedObject]; else [off addObject:item.representedObject];
+    [self.prefs setObject:off forKey:WeatherFreeKey]; _nextSurvey=0;
+}
 -(void)toggleShedding:(id)sender { [self.prefs setBool:![self.prefs boolForKey:@"HoldSnow"] forKey:@"HoldSnow"]; }
 -(void)changeWind:(NSMenuItem *)item {
     [self.prefs setInteger:item.tag forKey:@"WindSetting"]; _hero.weather.windSetting=item.tag;

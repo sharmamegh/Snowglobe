@@ -34,6 +34,9 @@ int main(int argc,const char **argv) { @autoreleasepool {
     [c toggleDisplay:display]; assert(![c.settings arrayForKey:@"DisabledScreens"].count);
     [c toggleAccumulation:nil]; assert([c.settings boolForKey:@"ClearWindows"]);
     [c toggleShedding:nil]; assert([c.settings boolForKey:@"HoldSnow"]);
+    NSMenuItem *app=[NSMenuItem new]; app.representedObject=@"com.example.overlay";
+    [c toggleWeatherFree:app]; assert([[c.settings arrayForKey:WeatherFreeKey] containsObject:@"com.example.overlay"]);
+    [c toggleWeatherFree:app]; assert(![c.settings arrayForKey:WeatherFreeKey].count);
     choice.tag=-2; [c changeWind:choice]; assert([c.settings integerForKey:@"WindSetting"]==-2);
     assert([c application:NSApp openFile:[NSString stringWithUTF8String:argv[1]]]);
     assert(c.selected==Leaf && c.cardSeason==Snow);
