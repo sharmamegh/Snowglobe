@@ -332,6 +332,30 @@ static NSString *const AutoKey=@"FollowCalendar";
 static NSString *const HideKey=@"HideVillage";
 static NSString *const GiftType=@"org.snowglobe.card";
 static NSString *const WeatherFreeKey=@"WeatherFreeApps";
+static NSString *const VisibleEdgesKey=@"CheckVisibleEdges";
+// The opaque part of a window's top 320 points, in WindowServer coordinates.
+// Returns CGRectNull when that region is see-through, and the bounds when pixels are unavailable.
+static CGRect visibleBody(CGWindowID wid, CGRect bounds) {
+    CGRect strip=CGRectMake(bounds.origin.x,bounds.origin.y,bounds.size.width,MIN(bounds.size.height,320));
+    CGImageRef image=CGWindowListCreateImage(strip,kCGWindowListOptionIncludingWindow,wid,kCGWindowImageBoundsIgnoreFraming|kCGWindowImageNominalResolution);
+    if(!image) return bounds;
+    size_t w=CGImageGetWidth(image),h=CGImageGetHeight(image);
+    if(!w || !h) { CGImageRelease(image); return bounds; }
+    CGColorSpaceRef cs=CGColorSpaceCreateDeviceRGB();
+    CGContextRef ctx=CGBitmapContextCreate(NULL,w,h,8,w*4,cs,kCGImageAlphaPremultipliedLast|kCGBitmapByteOrder32Big);
+    CGContextDrawImage(ctx,CGRectMake(0,0,w,h),image); CGImageRelease(image); CGColorSpaceRelease(cs);
+    const unsigned char *px=CGBitmapContextGetData(ctx); CGFloat scale=w/strip.size.width; CGRect body=CGRectNull;
+    for(size_t row=0;row<h;row++) {
+        size_t opaque=0,left=w,right=0;
+        for(size_t x=0;x<w;x++) if(px[(row*w+x)*4+3]>200) { opaque++; left=MIN(left,x); right=x; }
+        // A real top edge is a mostly solid run, not scattered glyphs or a lone control.
+        if(opaque>=40*scale && opaque*10>=(right-left+1)*8) {
+            body=CGRectMake(bounds.origin.x+left/scale,bounds.origin.y+row/scale,(right-left+1)/scale,bounds.size.height-row/scale);
+            break;
+        }
+    }
+    CGContextRelease(ctx); return body;
+}
 @interface Controller : NSObject <NSApplicationDelegate,NSMenuDelegate>
 @property(strong) NSWindow *studio;
 @property(strong) Art *hero;
@@ -344,6 +368,7 @@ static NSString *const WeatherFreeKey=@"WeatherFreeApps";
 @property(strong) NSMutableArray<NSWindow *> *panels;
 @property(strong) NSMutableDictionary<NSString *, RimWindow *> *snowRims;
 @property(strong) NSMutableArray<RimWindow *> *falls;
+@property(strong) NSMutableDictionary<NSNumber *,NSArray<NSValue *> *> *bodies;
 @property(strong) NSTimer *timer;
 @property double previous,nextSurvey,lastSurvey;
 @property BOOL paused,asleep;
@@ -527,6 +552,9 @@ static NSString *const WeatherFreeKey=@"WeatherFreeApps";
     if(weatherFree.count) for(NSRunningApplication *app in NSWorkspace.sharedWorkspace.runningApplications)
         if(app.bundleIdentifier && [weatherFree containsObject:app.bundleIdentifier]) [sheltered addObject:@(app.processIdentifier)];
     pid_t me=NSProcessInfo.processInfo.processIdentifier;
+    BOOL probe=[self.prefs boolForKey:VisibleEdgesKey] && CGPreflightScreenCaptureAccess();
+    if(!_bodies) self.bodies=[NSMutableDictionary dictionary];
+    NSMutableSet<NSNumber *> *listed=[NSMutableSet set];
     for(NSWindow *w in _panels) {
         Scene *v=(Scene *)w.contentView.subviews.lastObject; NSMutableArray *edges=[NSMutableArray array];
         NSMutableArray<NSValue *> *occluders=[NSMutableArray array];
@@ -538,12 +566,26 @@ static NSString *const WeatherFreeKey=@"WeatherFreeApps";
             if(![info[(id)kCGWindowIsOnscreen] boolValue]) continue;
             CGRect b;
             if(!CGRectMakeWithDictionaryRepresentation((__bridge CFDictionaryRef)info[(id)kCGWindowBounds],&b)) continue;
-            NSRect world=NSMakeRect(b.origin.x,top-CGRectGetMaxY(b),b.size.width,b.size.height);
-            NSRect visible=NSIntersectionRect(w.frame,world); if(NSIsEmptyRect(visible)) continue;
             NSNumber *wid=info[(id)kCGWindowNumber];
             if(!wid) continue;
             pid_t owner=[info[(id)kCGWindowOwnerPID] intValue];
             if(owner==me && wid.integerValue!=_studio.windowNumber && wid.integerValue!=_postcardWindow.windowNumber) continue;
+            if(probe && owner!=me) {
+                [listed addObject:wid];
+                NSArray<NSValue *> *cached=_bodies[wid];
+                NSValue *size=[NSValue valueWithSize:NSSizeFromCGSize(b.size)];
+                if(![cached.firstObject isEqual:size]) {
+                    CGRect body=visibleBody(wid.unsignedIntValue,b);
+                    // Store the body relative to the window so moving it does not require another capture.
+                    NSRect relative=CGRectIsNull(body)?NSZeroRect:NSMakeRect(body.origin.x-b.origin.x,body.origin.y-b.origin.y,body.size.width,body.size.height);
+                    cached=@[size,[NSValue valueWithRect:relative]]; _bodies[wid]=cached;
+                }
+                NSRect relative=cached.lastObject.rectValue;
+                if(NSIsEmptyRect(relative)) continue;
+                b=CGRectMake(b.origin.x+relative.origin.x,b.origin.y+relative.origin.y,relative.size.width,relative.size.height);
+            }
+            NSRect world=NSMakeRect(b.origin.x,top-CGRectGetMaxY(b),b.size.width,b.size.height);
+            NSRect visible=NSIntersectionRect(w.frame,world); if(NSIsEmptyRect(visible)) continue;
             NSRect local=NSOffsetRect(world,-NSMinX(w.frame),-NSMinY(w.frame));
             frames[wid]=[NSValue valueWithRect:local];
             if(NSWidth(world)>40 && ![sheltered containsObject:@(owner)]) [self surveySnowWindow:wid frame:world display:w covers:occluders seen:seen scene:v];
@@ -552,6 +594,7 @@ static NSString *const WeatherFreeKey=@"WeatherFreeApps";
         [edges addObject:ledge(NSMakeRect(0,0,w.frame.size.width,1),0)];
         [v updateLedges:edges frames:frames];
     }
+    for(NSNumber *wid in _bodies.allKeys) if(![listed containsObject:wid]) [_bodies removeObjectForKey:wid];
     for(NSString *key in _snowRims.allKeys) if(![seen containsObject:key]) {
         RimWindow *missing=_snowRims[key]; if(missing.visible) [missing orderOut:nil];
         if(CACurrentMediaTime()-missing.lastSeen>1.2) [_snowRims removeObjectForKey:key];
@@ -625,6 +668,7 @@ static NSString *const WeatherFreeKey=@"WeatherFreeApps";
         item.representedObject=bundle; item.state=[weatherFree containsObject:bundle];
     }
     [m addItemWithTitle:@"Keep weather off" action:nil keyEquivalent:@""].submenu=sheltered;
+    [self add:m title:@"Ignore see-through windows" action:@selector(toggleVisibleEdges:)].state=[self.prefs boolForKey:VisibleEdgesKey] && CGPreflightScreenCaptureAccess();
     [self add:m title:@"Use illustrated wallpaper" action:@selector(artwork:)].state=[self.prefs boolForKey:@"IllustratedDesktop"];
     [self add:m title:@"Show miniature village and train" action:@selector(scenery:)].state=![self.prefs boolForKey:HideKey];
     [m addItem:NSMenuItem.separatorItem];
@@ -645,6 +689,12 @@ static NSString *const WeatherFreeKey=@"WeatherFreeApps";
     NSMutableArray *off=[[self.prefs arrayForKey:WeatherFreeKey] mutableCopy]?:[NSMutableArray array];
     if([off containsObject:item.representedObject]) [off removeObject:item.representedObject]; else [off addObject:item.representedObject];
     [self.prefs setObject:off forKey:WeatherFreeKey]; _nextSurvey=0;
+}
+-(void)toggleVisibleEdges:(id)sender {
+    BOOL enable=!([self.prefs boolForKey:VisibleEdgesKey] && CGPreflightScreenCaptureAccess());
+    [self.prefs setBool:enable forKey:VisibleEdgesKey]; [_bodies removeAllObjects]; _nextSurvey=0;
+    if(enable && !CGPreflightScreenCaptureAccess() && !CGRequestScreenCaptureAccess())
+        [self showNote:@"To keep snow off see-through windows, turn on Snowglobe in System Settings › Privacy & Security › Screen & System Audio Recording, then reopen Snowglobe.\n\nSnowglobe only checks the top edge of each window to see where it begins. Nothing is saved or sent anywhere."];
 }
 -(void)toggleShedding:(id)sender { [self.prefs setBool:![self.prefs boolForKey:@"HoldSnow"] forKey:@"HoldSnow"]; }
 -(void)changeWind:(NSMenuItem *)item {

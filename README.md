@@ -34,7 +34,7 @@ macOS 12 or later · Apple silicon and Intel · Free and open source
 
 ### In the 1.4 development build
 
-Open the snowflake menu to choose wind direction, enable deeper snowbanks, keep windows clear, select displays, or shuffle scenes every three hours. Switch off **Shake snow loose** to keep drifts attached during movement. Postcards open in a preview; **Use this scene** applies the sender’s scene, wind and intensity.
+Open the snowflake menu to choose wind direction, enable deeper snowbanks, keep windows clear, select displays, or shuffle scenes every three hours. Switch off **Shake snow loose** to keep drifts attached during movement. Use **Keep weather off** to keep any app clear. **Ignore see-through windows** stops snow from piling up above floating cards and toolbars; it asks for Screen Recording access, looks only at the top edge of each window, and saves nothing. Postcards open in a preview; **Use this scene** applies the sender’s scene, wind and intensity.
 
 ## Help shape the next scene
 
