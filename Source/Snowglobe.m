@@ -85,6 +85,7 @@ enum { DepositLimit=640 };
     CGFloat stillTime;
 }
 @property Season season;
+@property NSInteger windSetting;
 @property CGFloat floorY, leftInset, rightInset, intensity, artScale;
 @property NSInteger count;
 @property double clock;
@@ -162,6 +163,13 @@ enum { DepositLimit=640 };
         Deposit *d=&deposits[i]; if(!d->lifetime) continue;
         d->age+=dt;
         if(d->age>=d->lifetime) { d->lifetime=0; continue; }
+        if(_season==Leaf && !d->loose && brush>2 && brush<160 && NSPointInRect(pointer,self.bounds)) {
+            CGFloat dx=d->point.x-pointer.x, dy=d->point.y-pointer.y;
+            if(hypot(dx,dy)<28) {
+                d->loose=YES; d->age=0; d->lifetime=1+rand01()*.5;
+                d->velocity=NSMakePoint(dx*2+_windSetting*20,30+MIN(brush,30));
+            }
+        }
         if(d->loose) {
             d->velocity.y-=dt*(_season==Rain?280:78);
             d->point.y+=dt*d->velocity.y;
@@ -171,12 +179,12 @@ enum { DepositLimit=640 };
     for(int i=0;i<_count;i++) {
         Particle *p=&particles[i]; CGFloat old=p->y,oldX=p->x;
         CGFloat flutter=sin(_clock*(.8+p->speed*.4)+p->phase);
-        CGFloat wind=sin(_clock*.23)*13+sin(_clock*.51+p->y/170)*7;
+        CGFloat wind=sin(_clock*.23)*13+sin(_clock*.51+p->y/170)*7+_windSetting*32;
         switch (_season) {
             case Snow: p->y-=dt*34*p->speed; p->x+=dt*(wind+8+flutter*15)*p->speed; break;
             case Blossom: p->y-=dt*(21+7*flutter)*p->speed; p->x+=dt*(wind+flutter*35+10); break;
             case Leaf: p->y-=dt*(32+17*cos(p->phase+_clock*1.5))*p->speed; p->x+=dt*(wind+flutter*53); break;
-            case Rain: p->y-=dt*325*p->speed; p->x-=dt*50*p->speed; break;
+            case Rain: p->y-=dt*325*p->speed; p->x+=dt*(-50+_windSetting*36)*p->speed; break;
             case Firefly: p->y+=dt*(sin(_clock*.71+p->phase)*11+sin(p->x*.01)*3);
                 p->x+=dt*(cos(_clock*.47+p->phase)*16+sin(p->y*.013)*7); break;
             case Star: break; // Meteors have separate timed flights and static stars.
@@ -269,7 +277,7 @@ enum { DepositLimit=640 };
                 oval(NSMakeRect(x,y,r,r),rgb(0xf5fbff,.48+.22*p.speed/1.5));
                 break;
             case Rain: {
-                line(NSMakePoint(x,y),NSMakePoint(x+1.8*p.speed,y+13*p.speed),.55+.55*p.speed,rgb(0xb8d9e7,.48));
+                line(NSMakePoint(x,y),NSMakePoint(x+(2-_windSetting*1.44)*p.speed,y+13*p.speed),.55+.55*p.speed,rgb(0xb8d9e7,.48));
                 break;
             }
             case Star: {
@@ -305,6 +313,13 @@ enum { DepositLimit=640 };
 @end
 #include "Gallery.inc"
 #include "WindowSnow.inc"
+#include "WindowWeather.inc"
+static NSString *displayKey(NSScreen *screen) {
+    NSNumber *number=screen.deviceDescription[@"NSScreenNumber"];
+    CFUUIDRef uuid=CGDisplayCreateUUIDFromDisplayID(number.unsignedIntValue);
+    if(!uuid) return number.stringValue;
+    NSString *key=CFBridgingRelease(CFUUIDCreateString(NULL,uuid)); CFRelease(uuid); return key;
+}
 static NSString *const ThemeKey=@"SnowglobeTheme";
 static NSString *const AutoKey=@"FollowCalendar";
 static NSString *const HideKey=@"HideVillage";
@@ -327,6 +342,8 @@ static NSString *const GiftType=@"org.snowglobe.card";
 @property Season active;
 @property(copy) NSString *pendingNote;
 @property BOOL validPendingCard;
+@property Season cardSeason;
+@property(copy) NSDictionary *cardWeather;
 @property(strong) NSWindow *postcardWindow;
 -(void)choose:(id)sender;
 @end
@@ -362,6 +379,7 @@ static NSString *const GiftType=@"org.snowglobe.card";
     [self.prefs registerDefaults:@{@"IllustratedDesktop":@YES}];
     _paused=[self.prefs boolForKey:@"DesktopPaused"]; [self rebuild]; [self schedule]; [self showStudio:nil];
     [NSNotificationCenter.defaultCenter addObserver:self selector:@selector(displayChanged:) name:NSApplicationDidChangeScreenParametersNotification object:nil];
+    [NSNotificationCenter.defaultCenter addObserver:self selector:@selector(powerModeChanged:) name:NSProcessInfoPowerStateDidChangeNotification object:nil];
     NSNotificationCenter *ws=NSWorkspace.sharedWorkspace.notificationCenter;
     [ws addObserver:self selector:@selector(sleep:) name:NSWorkspaceScreensDidSleepNotification object:nil];
     [ws addObserver:self selector:@selector(wake:) name:NSWorkspaceScreensDidWakeNotification object:nil];
@@ -370,6 +388,14 @@ static NSString *const GiftType=@"org.snowglobe.card";
 -(NSUserDefaults *)prefs {return NSUserDefaults.standardUserDefaults;}
 -(Season)selected {
     NSInteger value=[self.prefs integerForKey:ThemeKey];
+    if([self.prefs boolForKey:@"ShuffleScenes"]) {
+        double now=NSDate.date.timeIntervalSince1970;
+        if(now>=[self.prefs doubleForKey:@"NextSceneChange"]) {
+            value=(MAX(0,value)+1+arc4random_uniform(5))%6;
+            [self.prefs setInteger:value forKey:ThemeKey];
+            [self.prefs setDouble:now+3*3600 forKey:@"NextSceneChange"];
+        }
+    }
     return [self.prefs boolForKey:AutoKey]?calendarSeason():(value>=0 && value<6?value:Snow);
 }
 -(void)rebuild {
@@ -381,12 +407,14 @@ static NSString *const GiftType=@"org.snowglobe.card";
     self.panels=[NSMutableArray array]; _active=self.selected;
     if(_paused) { [self refreshStudio]; return; }
     for(NSScreen *screen in NSScreen.screens) {
+        if([[self.prefs arrayForKey:@"DisabledScreens"] containsObject:displayKey(screen)]) continue;
         NSWindow *w=[[NSWindow alloc] initWithContentRect:screen.frame styleMask:NSWindowStyleMaskBorderless backing:NSBackingStoreBuffered defer:NO];
         w.opaque=NO; w.backgroundColor=NSColor.clearColor; w.hasShadow=NO; w.ignoresMouseEvents=YES;
         w.level=weatherLevel(); w.collectionBehavior=NSWindowCollectionBehaviorCanJoinAllSpaces|NSWindowCollectionBehaviorStationary|NSWindowCollectionBehaviorIgnoresCycle|NSWindowCollectionBehaviorFullScreenNone;
         Scene *v=[[Scene alloc] initWithFrame:NSMakeRect(0,0,screen.frame.size.width,screen.frame.size.height)];
         v.floorY=MAX(52,NSMinY(screen.visibleFrame)-NSMinY(screen.frame));
         v.leftInset=MAX(0,NSMinX(screen.visibleFrame)-NSMinX(screen.frame)); v.rightInset=MAX(0,NSMaxX(screen.frame)-NSMaxX(screen.visibleFrame));
+        v.windSetting=[self.prefs integerForKey:@"WindSetting"];
         v.backdrop=[self.prefs boolForKey:@"IllustratedDesktop"]; v.intensity=[self.prefs doubleForKey:@"Intensity"]?:1; v.season=_active; v.scenery=![self.prefs boolForKey:HideKey]; [v reset];
         NSView *surface=[[NSView alloc] initWithFrame:v.frame]; surface.wantsLayer=YES;
         if(v.backdrop) {
@@ -400,19 +428,22 @@ static NSString *const GiftType=@"org.snowglobe.card";
     }
     _nextSurvey=0; [self refreshStudio];
 }
+-(void)powerModeChanged:(NSNotification *)n { [self schedule]; }
 -(void)displayChanged:(NSNotification *)n { [self rebuild]; }
 -(void)sleep:(NSNotification *)n { _asleep=YES; [self schedule]; }
 -(void)wake:(NSNotification *)n { _asleep=NO; [self schedule]; }
 -(void)schedule {
     [_timer invalidate]; self.timer=nil; _previous=CACurrentMediaTime();
     if(_paused || _asleep) return;
-    self.timer=[NSTimer timerWithTimeInterval:1./24 target:self selector:@selector(tick:) userInfo:nil repeats:YES];
+    double fps=NSProcessInfo.processInfo.lowPowerModeEnabled?16:24;
+    self.timer=[NSTimer timerWithTimeInterval:1./fps target:self selector:@selector(tick:) userInfo:nil repeats:YES];
     self.timer.tolerance=.009; [NSRunLoop.mainRunLoop addTimer:_timer forMode:NSRunLoopCommonModes];
 }
 -(void)surveySnowWindow:(NSNumber *)wid frame:(NSRect)world display:(NSWindow *)desktop
                   covers:(NSArray<NSValue *> *)covers seen:(NSMutableSet *)seen scene:(Scene *)scene {
     NSScreen *screen=desktop.screen;
-    NSRect strip=snowSupport(world,screen.visibleFrame);
+    BOOL deep=_active==Snow && [self.prefs boolForKey:@"DeepSnow"];
+    NSRect strip=deep?snowSupportWithDepth(world,screen.visibleFrame,1.65):snowSupport(world,screen.visibleFrame);
     if(NSIsEmptyRect(strip)) return;
     NSString *key=[NSString stringWithFormat:@"%@/%@",screen.deviceDescription[@"NSScreenNumber"],wid];
     [seen addObject:key];
@@ -423,18 +454,28 @@ static NSString *const GiftType=@"org.snowglobe.card";
         rim.ignoresMouseEvents=YES; rim.hidesOnDeactivate=NO; rim.animationBehavior=NSWindowAnimationBehaviorNone;
         rim.excludedFromWindowsMenu=YES; rim.level=NSNormalWindowLevel+1;
         rim.collectionBehavior=desktop.collectionBehavior;
-        SnowStrip *view=[[SnowStrip alloc] initWithFrame:NSMakeRect(0,0,NSWidth(strip),NSHeight(strip))];
-        [view setFrameSize:strip.size]; view.bankSeed=wid.integerValue*.73; rim.contentView=view; rim.ownerFrame=world;
+        NSRect bounds=NSMakeRect(0,0,NSWidth(strip),NSHeight(strip));
+        SnowStrip *view;
+        if(_active==Snow) view=[[SnowStrip alloc] initWithFrame:bounds];
+        else {
+            WeatherStrip *material=[[WeatherStrip alloc] initWithFrame:bounds]; material.material=_active; view=material;
+        }
+        [view setFrameSize:strip.size]; view.bankSeed=wid.integerValue*.73; view.windSetting=[self.prefs integerForKey:@"WindSetting"]; rim.contentView=view; rim.ownerFrame=world;
         _snowRims[key]=rim;
     }
     SnowStrip *view=(SnowStrip *)rim.contentView;
+    if(view.deepSnow && !deep) {
+        float *h=view.depths.mutableBytes;
+        for(NSUInteger i=0;i<view.depths.length/sizeof(float);i++) h[i]/=1.65;
+    }
+    view.deepSnow=deep;
     NSPoint delta=NSMakePoint(NSMinX(world)-NSMinX(rim.ownerFrame),NSMaxY(world)-NSMaxY(rim.ownerFrame));
     CGFloat offset=NSMinX(strip)-NSMinX(world);
     double now=CACurrentMediaTime(), dt=MAX(.04,MIN(.35,now-rim.lastSeen));
     NSPoint velocity=NSMakePoint(delta.x/dt,delta.y/dt);
     CGFloat impulse=hypot(velocity.x-rim.lastVelocity.x,velocity.y-rim.lastVelocity.y);
     BOOL continuous=rim.lastSeen && now-rim.lastSeen<.4;
-    if(continuous && hypot(delta.x,delta.y)>4 && impulse>140 && rim.visible) {
+    if(_active==Snow && ![self.prefs boolForKey:@"HoldSnow"] && continuous && hypot(delta.x,delta.y)>4 && impulse>140 && rim.visible) {
         CGFloat fraction=MIN(.38,(impulse-140)/1800);
         NSRect area=NSIntersectionRect(screen.frame,NSInsetRect(NSOffsetRect(rim.frame,0,-64),-100,-76));
         NSMutableData *flakes=[NSMutableData data]; float *depth=view.depths.mutableBytes;
@@ -488,31 +529,7 @@ static NSString *const GiftType=@"org.snowglobe.card";
             if(!wid) continue;
             NSRect local=NSOffsetRect(world,-NSMinX(w.frame),-NSMinY(w.frame));
             frames[wid]=[NSValue valueWithRect:local];
-            if(_active==Snow) {
-                if(NSWidth(world)>40) [self surveySnowWindow:wid frame:world display:w covers:occluders seen:seen scene:v];
-                [occluders addObject:[NSValue valueWithRect:visible]];
-                continue;
-            }
-            CGFloat y=NSMaxY(world);
-            if(y<NSMaxY(w.frame)-1 && y>NSMinY(w.frame) && world.size.width>40) {
-                // Only the flat part of a window top supports a deposit. Subtract front windows.
-                CGFloat left=MAX(NSMinX(visible),NSMinX(world)+9),right=MIN(NSMaxX(visible),NSMaxX(world)-9);
-                NSMutableArray *spans=[NSMutableArray array];
-                if(right>left) [spans addObject:[NSValue valueWithRect:NSMakeRect(left,y,right-left,1)]];
-                for(NSValue *o in occluders) {
-                    NSRect cover=o.rectValue;
-                    if(NSMinY(cover)>y+1 || NSMaxY(cover)<y) continue;
-                    for(NSValue *v in spans.copy) {
-                        NSRect r=v.rectValue;
-                        CGFloat a=MAX(NSMinX(r),NSMinX(cover)), b=MIN(NSMaxX(r),NSMaxX(cover));
-                        if(b<=a) continue;
-                        [spans removeObject:v];
-                        if(a>NSMinX(r)) [spans addObject:[NSValue valueWithRect:NSMakeRect(NSMinX(r),y,a-NSMinX(r),1)]];
-                        if(b<NSMaxX(r)) [spans addObject:[NSValue valueWithRect:NSMakeRect(b,y,NSMaxX(r)-b,1)]];
-                    }
-                }
-                for(NSValue *span in spans) [edges addObject:ledge(NSOffsetRect(span.rectValue,-NSMinX(w.frame),-NSMinY(w.frame)),wid.integerValue)];
-            }
+            if(NSWidth(world)>40) [self surveySnowWindow:wid frame:world display:w covers:occluders seen:seen scene:v];
             [occluders addObject:[NSValue valueWithRect:visible]];
         }
         [edges addObject:ledge(NSMakeRect(0,0,w.frame.size.width,1),0)];
@@ -533,7 +550,7 @@ static NSString *const GiftType=@"org.snowglobe.card";
             v.rightInset=MAX(0,NSMaxX(screen.frame)-NSMaxX(screen.visibleFrame));
         }
         if(_active!=self.selected) [self rebuild];
-        if(landsOnSurfaces(_active)) [self survey];
+        if(_active!=Firefly && ![self.prefs boolForKey:@"ClearWindows"]) [self survey];
         _nextSurvey=now+(_active==Snow?.1:.32);
     }
     for(RimWindow *fall in _falls.reverseObjectEnumerator.allObjects)
@@ -558,6 +575,24 @@ static NSString *const GiftType=@"org.snowglobe.card";
     }
     [m addItem:NSMenuItem.separatorItem];
     [self add:m title:@"Follow the calendar" action:@selector(autoSeason:)].state=[self.prefs boolForKey:AutoKey];
+    [self add:m title:@"Shuffle scenes every 3 hours" action:@selector(toggleShuffle:)].state=[self.prefs boolForKey:@"ShuffleScenes"];
+    NSMenu *wind=[[NSMenu alloc] initWithTitle:@"Wind"];
+    NSArray *directions=@[@"Strong left",@"Gentle left",@"Natural breeze",@"Gentle right",@"Strong right"];
+    for(NSInteger k=-2;k<=2;k++){
+        NSMenuItem *item=[self add:wind title:directions[k+2] action:@selector(changeWind:)];
+        item.tag=k; item.state=k==[self.prefs integerForKey:@"WindSetting"];
+    }
+    [m addItemWithTitle:@"Wind" action:nil keyEquivalent:@""].submenu=wind;
+    NSMenu *displays=[[NSMenu alloc] initWithTitle:@"Active displays"];
+    for(NSScreen *screen in NSScreen.screens){
+        NSMenuItem *item=[self add:displays title:screen.localizedName action:@selector(toggleDisplay:)];
+        item.representedObject=displayKey(screen);
+        item.state=![[self.prefs arrayForKey:@"DisabledScreens"] containsObject:item.representedObject];
+    }
+    [m addItemWithTitle:@"Active displays" action:nil keyEquivalent:@""].submenu=displays;
+    [self add:m title:@"Accumulate on windows" action:@selector(toggleAccumulation:)].state=![self.prefs boolForKey:@"ClearWindows"];
+    [self add:m title:@"Deeper snowbanks" action:@selector(toggleDepth:)].state=[self.prefs boolForKey:@"DeepSnow"];
+    [self add:m title:@"Shake snow loose" action:@selector(toggleShedding:)].state=![self.prefs boolForKey:@"HoldSnow"];
     [self add:m title:@"Use illustrated wallpaper" action:@selector(artwork:)].state=[self.prefs boolForKey:@"IllustratedDesktop"];
     [self add:m title:@"Show miniature village and train" action:@selector(scenery:)].state=![self.prefs boolForKey:HideKey];
     [m addItem:NSMenuItem.separatorItem];
@@ -565,8 +600,29 @@ static NSString *const GiftType=@"org.snowglobe.card";
     [self add:m title:@"Open a postcard…" action:@selector(readGift:)];
     [self add:m title:@"Quit Snowglobe" action:@selector(quit:)];
 }
--(void)choose:(NSMenuItem *)i { [self.prefs setBool:NO forKey:AutoKey]; [self.prefs setInteger:i.tag forKey:ThemeKey]; [self rebuild]; }
--(void)autoSeason:(id)i { [self.prefs setBool:![self.prefs boolForKey:AutoKey] forKey:AutoKey]; [self rebuild]; }
+-(void)toggleDisplay:(NSMenuItem *)item {
+    NSMutableArray *off=[[self.prefs arrayForKey:@"DisabledScreens"] mutableCopy]?:[NSMutableArray array];
+    if([off containsObject:item.representedObject]) [off removeObject:item.representedObject]; else [off addObject:item.representedObject];
+    [self.prefs setObject:off forKey:@"DisabledScreens"]; [self rebuild];
+}
+-(void)toggleAccumulation:(id)sender {
+    [self.prefs setBool:![self.prefs boolForKey:@"ClearWindows"] forKey:@"ClearWindows"]; [self rebuild];
+}
+-(void)toggleDepth:(id)sender { [self.prefs setBool:![self.prefs boolForKey:@"DeepSnow"] forKey:@"DeepSnow"]; _nextSurvey=0; }
+-(void)toggleShedding:(id)sender { [self.prefs setBool:![self.prefs boolForKey:@"HoldSnow"] forKey:@"HoldSnow"]; }
+-(void)changeWind:(NSMenuItem *)item {
+    [self.prefs setInteger:item.tag forKey:@"WindSetting"]; _hero.weather.windSetting=item.tag;
+    for(NSWindow *w in _panels) [(Scene *)w.contentView.subviews.lastObject setWindSetting:item.tag];
+    for(RimWindow *rim in _snowRims.allValues) [(SnowStrip *)rim.contentView setWindSetting:item.tag];
+}
+-(void)toggleShuffle:(id)sender {
+    BOOL enable=![self.prefs boolForKey:@"ShuffleScenes"];
+    [self.prefs setBool:enable forKey:@"ShuffleScenes"]; [self.prefs setBool:NO forKey:AutoKey];
+    [self.prefs setInteger:_active forKey:ThemeKey];
+    [self.prefs setDouble:NSDate.date.timeIntervalSince1970+10800 forKey:@"NextSceneChange"]; [self rebuild];
+}
+-(void)choose:(NSMenuItem *)i { [self.prefs setBool:NO forKey:@"ShuffleScenes"]; [self.prefs setBool:NO forKey:AutoKey]; [self.prefs setInteger:i.tag forKey:ThemeKey]; [self rebuild]; }
+-(void)autoSeason:(id)i { [self.prefs setBool:NO forKey:@"ShuffleScenes"]; [self.prefs setBool:![self.prefs boolForKey:AutoKey] forKey:AutoKey]; [self rebuild]; }
 -(void)artwork:(id)i { [self.prefs setBool:![self.prefs boolForKey:@"IllustratedDesktop"] forKey:@"IllustratedDesktop"]; [self rebuild]; }
 -(void)scenery:(id)i { [self.prefs setBool:![self.prefs boolForKey:HideKey] forKey:HideKey]; [self rebuild]; }
 -(void)pause:(id)i { _paused=!_paused; [self.prefs setBool:_paused forKey:@"DesktopPaused"]; [self rebuild]; [self schedule]; }
@@ -580,22 +636,31 @@ static NSString *const GiftType=@"org.snowglobe.card";
     _postcardWindow.releasedWhenClosed=NO; _postcardWindow.title=@"A Snowglobe postcard";
     _postcardWindow.backgroundColor=rgb(0xfffbef,1);
     NSView *content=_postcardWindow.contentView; content.wantsLayer=YES;
-    Art *picture=[[Art alloc] initWithFrame:NSMakeRect(0,216,530,224)]; picture.season=_active; [content addSubview:picture];
-    NSTextField *title=label(content,names()[_active],24,NSFontWeightSemibold,0x284435,NSMakeRect(25,165,480,35));
+    Art *picture=[[Art alloc] initWithFrame:NSMakeRect(0,216,530,224)]; picture.season=_cardSeason; [content addSubview:picture];
+    NSTextField *title=label(content,names()[_cardSeason],24,NSFontWeightSemibold,0x284435,NSMakeRect(25,165,305,35));
     title.font=[NSFont fontWithName:@"Georgia-Bold" size:23]?:title.font;
+    NSButton *apply=[NSButton buttonWithTitle:@"Use this scene" target:self action:@selector(applyCardScene:)];
+    apply.frame=NSMakeRect(342,165,164,34); [content addSubview:apply];
     NSScrollView *scroll=[[NSScrollView alloc] initWithFrame:NSMakeRect(25,21,480,137)];
     scroll.drawsBackground=NO; scroll.hasVerticalScroller=YES; scroll.autohidesScrollers=YES;
     NSTextView *note=[[NSTextView alloc] initWithFrame:NSMakeRect(0,0,470,137)]; note.editable=NO; note.drawsBackground=NO; note.verticallyResizable=YES; note.horizontallyResizable=NO;
     note.textContainer.widthTracksTextView=YES; note.textContainer.lineFragmentPadding=0;
     note.font=[NSFont fontWithName:@"Georgia" size:17]; note.textColor=rgb(0x32493d,1); note.string=message;
     scroll.documentView=note; [content addSubview:scroll];
-    if(_active==Snow && !NSWorkspace.sharedWorkspace.accessibilityDisplayShouldReduceMotion){
+    if(_cardSeason==Snow && !NSWorkspace.sharedWorkspace.accessibilityDisplayShouldReduceMotion){
         NSImageView *train=[NSImageView imageViewWithImage:illustration(@"train.png")]; train.frame=NSMakeRect(350,218,150,45);
         [content addSubview:train]; train.wantsLayer=YES;
         CABasicAnimation *arrival=[CABasicAnimation animationWithKeyPath:@"transform.translation.x"]; arrival.fromValue=@(-515); arrival.toValue=@0; arrival.duration=2.2;
         arrival.timingFunction=[CAMediaTimingFunction functionWithName:kCAMediaTimingFunctionEaseOut]; [train.layer addAnimation:arrival forKey:@"arrival"];
     }
     [_postcardWindow center]; [_postcardWindow makeKeyAndOrderFront:nil]; [NSApp activateIgnoringOtherApps:YES];
+}
+-(void)applyCardScene:(NSButton *)button {
+    [self.prefs setInteger:_cardSeason forKey:ThemeKey];
+    [self.prefs setBool:NO forKey:AutoKey]; [self.prefs setBool:NO forKey:@"ShuffleScenes"];
+    if(_cardWeather[@"wind"]) [self.prefs setInteger:[_cardWeather[@"wind"] integerValue] forKey:@"WindSetting"];
+    if(_cardWeather[@"intensity"]) [self.prefs setDouble:[_cardWeather[@"intensity"] doubleValue] forKey:@"Intensity"];
+    [self rebuild]; button.title=@"Scene applied"; button.enabled=NO;
 }
 -(void)writeGift:(id)sender {
     [NSApp activateIgnoringOtherApps:YES]; NSAlert *a=[NSAlert new]; a.messageText=@"Write a postcard";
@@ -607,7 +672,7 @@ static NSString *const GiftType=@"org.snowglobe.card";
     if(!note.length || note.length>500){[self showNote:@"Please use a note between 1 and 500 characters."];return;}
     NSSavePanel *p=NSSavePanel.savePanel; p.allowedContentTypes=@[[UTType typeWithIdentifier:GiftType]]; p.nameFieldStringValue=@"A little season.snowglobe";
     if([p runModal]!=NSModalResponseOK) return;
-    NSData *data=[NSJSONSerialization dataWithJSONObject:@{@"version":@1,@"theme":@(_active),@"note":note} options:NSJSONWritingPrettyPrinted error:nil];
+    NSData *data=[NSJSONSerialization dataWithJSONObject:@{@"version":@1,@"theme":@(_active),@"note":note,@"wind":@([self.prefs integerForKey:@"WindSetting"]),@"intensity":@([self.prefs doubleForKey:@"Intensity"]?:1)} options:NSJSONWritingPrettyPrinted error:nil];
     NSError *error=nil; if(![data writeToURL:p.URL options:NSDataWritingAtomic error:&error]) [self showNote:error.localizedDescription];
 }
 -(void)readGift:(id)sender {
@@ -620,7 +685,14 @@ static NSString *const GiftType=@"org.snowglobe.card";
     id gift=data?[NSJSONSerialization JSONObjectWithData:data options:0 error:nil]:nil;
     NSString *msg=@"This file could not be opened as a Snowglobe postcard.";
     BOOL valid=[gift isKindOfClass:NSDictionary.class] && [gift[@"version"] isEqual:@1] && [gift[@"theme"] isKindOfClass:NSNumber.class] && [gift[@"note"] isKindOfClass:NSString.class] && [gift[@"note"] length]>0 && [gift[@"note"] length]<=500 && [gift[@"theme"] integerValue]>=0 && [gift[@"theme"] integerValue]<6;
-    if(valid) { [self.prefs setInteger:[gift[@"theme"] integerValue] forKey:ThemeKey]; [self.prefs setBool:NO forKey:AutoKey]; msg=gift[@"note"]; if(_panels) { [self rebuild]; } }
+    if(valid) {
+        self.cardSeason=[gift[@"theme"] integerValue]; msg=gift[@"note"];
+        NSMutableDictionary *weather=[NSMutableDictionary dictionary];
+        NSNumber *wind=gift[@"wind"], *intensity=gift[@"intensity"];
+        if([wind isKindOfClass:NSNumber.class] && wind.doubleValue==wind.integerValue && wind.integerValue>=-2 && wind.integerValue<=2) weather[@"wind"]=wind;
+        if([intensity isKindOfClass:NSNumber.class] && intensity.doubleValue>=.6 && intensity.doubleValue<=1.8) weather[@"intensity"]=intensity;
+        self.cardWeather=weather;
+    }
     if(_status) { if(valid) [self presentPostcard:msg]; else [self showNote:msg]; }
     else {self.pendingNote=msg; _validPendingCard=valid;} return valid;
 }

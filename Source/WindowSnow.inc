@@ -1,15 +1,17 @@
 // WindowServer reports windows front to back. Use those rectangles only for geometry.
 enum { SnowStep=3, SnowRelief=36, CornerInset=9, Shoulder=18, Footroom=4 };
 
-static NSRect snowSupport(NSRect owner, NSRect usable) {
+static NSRect snowSupportWithDepth(NSRect owner, NSRect usable, CGFloat scale) {
     CGFloat inset=MIN(CornerInset,NSWidth(owner)*.25);
     CGFloat y=NSMaxY(owner);
     if(y<=NSMinY(usable) || y>NSMaxY(usable)+1 || NSWidth(owner)<=2*inset) return NSZeroRect;
     // At a maximized window there is no air gap below the menu bar. Settle
     // into its top lip, leaving the title and traffic lights clear.
     CGFloat lip=MAX(.5,7-MAX(0,NSMaxY(usable)-y));
-    return NSIntersectionRect(usable,NSMakeRect(NSMinX(owner)+inset,y-lip-Footroom,NSWidth(owner)-2*inset,SnowRelief+Footroom));
+    return NSIntersectionRect(usable,NSMakeRect(NSMinX(owner)+inset,y-lip-Footroom,NSWidth(owner)-2*inset,SnowRelief*scale+Footroom));
 }
+
+static NSRect snowSupport(NSRect owner, NSRect usable) { return snowSupportWithDepth(owner,usable,1); }
 
 typedef struct {CGFloat x, y, speed, radius, drift; BOOL active;} LandingFlake;
 @interface SnowStrip : NSView {
@@ -18,6 +20,8 @@ typedef struct {CGFloat x, y, speed, radius, drift; BOOL active;} LandingFlake;
 }
 @property(strong) NSMutableData *depths;
 @property(copy) NSArray<NSValue *> *covers;
+@property NSInteger windSetting;
+@property BOOL deepSnow;
 @property CGFloat pending, originOnWindow, windPhase, bankSeed;
 -(void)collect:(CGFloat)x mass:(CGFloat)mass;
 @end
@@ -48,7 +52,7 @@ typedef struct {CGFloat x, y, speed, radius, drift; BOOL active;} LandingFlake;
     for(NSInteger j=MAX(0,center-4);j<MIN(n,center+5);j++) {
         CGFloat u=(j*SnowStep-x)/15;
         CGFloat kernel=MAX(0,1-u*u);
-        CGFloat capacity=SnowRelief-7+2.5*sin(j*.037+_bankSeed)+1.8*cos(j*.081-_bankSeed);
+        CGFloat capacity=(SnowRelief-7+2.5*sin(j*.037+_bankSeed)+1.8*cos(j*.081-_bankSeed))*(_deepSnow?1.65:1);
         h[j]+=mass*kernel*kernel*MAX(0,1-h[j]/capacity);
     }
 }
@@ -59,7 +63,7 @@ typedef struct {CGFloat x, y, speed, radius, drift; BOOL active;} LandingFlake;
 }
 -(CGFloat)heightAt:(CGFloat)x depth:(CGFloat)depth {
     CGFloat taper=MAX(0,MIN(1,MIN(x,NSWidth(self.bounds)-x)/8));
-    CGFloat verticalScale=MIN(1,MAX(0,NSHeight(self.bounds)-Footroom)/SnowRelief);
+    CGFloat verticalScale=MIN(1,MAX(0,NSHeight(self.bounds)-Footroom)/(SnowRelief*(_deepSnow?1.65:1)));
     return depth*verticalScale*taper*taper*(3-2*taper);
 }
 -(void)advance:(double)dt intensity:(CGFloat)intensity {
@@ -73,12 +77,12 @@ typedef struct {CGFloat x, y, speed, radius, drift; BOOL active;} LandingFlake;
         NSUInteger slot=nextFlake++%64;
         if(arriving[slot].active) [self collect:arriving[slot].x mass:arriving[slot].radius];
         arriving[slot]=(LandingFlake){.x=x,.y=NSHeight(self.bounds),.speed=22+rand01()*24,
-            .radius=.55+rand01()*1.1,.drift=4*sin(_windPhase)+(rand01()-.5)*7,.active=YES};
+            .radius=.55+rand01()*1.1,.drift=_windSetting*16+4*sin(_windPhase)+(rand01()-.5)*7,.active=YES};
         // Move a little loose powder down the local slope, biased by the gust.
         float *depth=_depths.mutableBytes;
         NSInteger n=_depths.length/sizeof(float), j=lround(x/SnowStep);
         if(j>0 && j+1<n) {
-            CGFloat wind=sin(_windPhase)*.6;
+            CGFloat wind=sin(_windPhase)*.6+_windSetting*.45;
             NSInteger lower=depth[j-1]+wind<depth[j+1]-wind ? j-1:j+1;
             CGFloat transfer=MIN(depth[j]*.12, MAX(0,depth[j]-depth[lower]-.8)*.28);
             depth[j]-=transfer; depth[lower]+=transfer;
@@ -94,17 +98,20 @@ typedef struct {CGFloat x, y, speed, radius, drift; BOOL active;} LandingFlake;
     }
     if(changed && self.window.visible) self.needsDisplay=YES;
 }
+-(void)clipFrontWindows {
+    CGContextRef cg=NSGraphicsContext.currentContext.CGContext;
+    for(NSValue *v in _covers) {
+        CGContextBeginPath(cg); CGContextAddRect(cg,self.bounds);
+        CGContextAddRect(cg,NSIntersectionRect(self.bounds,v.rectValue)); CGContextEOClip(cg);
+    }
+}
 -(void)drawRect:(NSRect)dirty {
     [NSColor.clearColor setFill]; NSRectFillUsingOperation(dirty,NSCompositingOperationCopy);
     const float *h=_depths.bytes; NSUInteger n=_depths.length/sizeof(float);
     CGFloat w=NSWidth(self.bounds);
     if(n<2 || w<1) return;
     [NSGraphicsContext saveGraphicsState];
-    CGContextRef cg=NSGraphicsContext.currentContext.CGContext;
-    for(NSValue *v in _covers) {
-        CGContextBeginPath(cg); CGContextAddRect(cg,self.bounds);
-        CGContextAddRect(cg,NSIntersectionRect(self.bounds,v.rectValue)); CGContextEOClip(cg);
-    }
+    [self clipFrontWindows];
     NSBezierPath *bank=[NSBezierPath bezierPath];
     NSPoint previous=NSMakePoint(0,[self baseAt:0]); [bank moveToPoint:previous];
     for(NSUInteger j=0;j<n;j++) {

@@ -61,5 +61,17 @@ int main(void) { @autoreleasepool {
     assert(NSHeight(zoom)>=6 && NSMaxY(zoom)<=NSMaxY(screen));
     for(int tick=0;tick<60*24;tick++) [flush advance:1./24 intensity:1];
     assert(renderedPixels(flush,NSMakeRange(0,NSWidth(zoom)))>500);
+    NSRect deepSupport=snowSupportWithDepth(rear,screen,1.65);
+    SnowStrip *deep=surface(deepSupport), *standard=surface(backStrip); deep.deepSnow=YES;
+    for(int i=0;i<300;i++) { [deep collect:65 mass:1]; [standard collect:65 mass:1]; }
+    assert(averageDepth(deep)>averageDepth(standard)*1.5);
+    Season materials[]={Rain,Blossom,Leaf,Star};
+    for(NSUInteger i=0;i<4;i++){
+        WeatherStrip *weather=[[WeatherStrip alloc] initWithFrame:NSMakeRect(0,0,200,40)];
+        weather.material=materials[i]; [weather strikeAt:80 size:3]; [weather advance:.03 intensity:1];
+        assert(renderedPixels(weather,NSMakeRange(74,12))>0);
+        [weather maskBehind:@[[NSValue valueWithRect:NSMakeRect(70,0,20,40)]] inFrame:weather.bounds];
+        assert(renderedPixels(weather,NSMakeRange(74,12))==0);
+    }
     NSLog(@"Rear exposed 44 points: %lu snow pixels at 10 seconds, %lu at 120 seconds. Covered pixels: zero. Front, reveal and flush-top checks passed.",early,late);
 } }

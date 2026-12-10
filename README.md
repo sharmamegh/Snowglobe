@@ -32,6 +32,10 @@ macOS 12 or later · Apple silicon and Intel · Free and open source
 
 **Send a scene to someone.** Choose **Make postcard**, write a note, and send the saved postcard to a friend with Snowglobe. A Christmas postcard comes with the download.
 
+### In the 1.4 development build
+
+Open the snowflake menu to choose wind direction, enable deeper snowbanks, keep windows clear, select displays, or shuffle scenes every three hours. Switch off **Shake snow loose** to keep drifts attached during movement. Postcards open in a preview; **Use this scene** applies the sender’s scene, wind and intensity.
+
 ## Help shape the next scene
 
 | If you enjoy… | A good place to start |
@@ -40,7 +44,7 @@ macOS 12 or later · Apple silicon and Intel · Free and open source
 | Illustration or motion | Sketch one scene and one interaction. What moves when someone drags a window or moves the pointer? |
 | Building native apps | Explore the [desktop effects](Source/Snowglobe.m), [gallery controls](Source/Studio.inc), or [scene previews](Source/Gallery.inc). |
 
-[Read the contributor guide](CONTRIBUTING.md) · [Report a bug or suggest a scene](https://github.com/sharmamegh/Snowglobe/issues)
+[Product roadmap](ROADMAP.md) · [Read the contributor guide](CONTRIBUTING.md) · [Report a bug or suggest a scene](https://github.com/sharmamegh/Snowglobe/issues)
 
 <details>
 <summary><strong>Build and test on your Mac</strong></summary>

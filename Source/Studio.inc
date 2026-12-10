@@ -45,6 +45,7 @@
 -(void)refreshStudio {
     if(!_studio) return;
     _sceneTitle.stringValue=names()[_active]; _hero.season=_active; _hero.needsDisplay=YES; Scene *v=_hero.weather; v.season=_active; v.scenery=![self.prefs boolForKey:HideKey];
+    v.windSetting=[self.prefs integerForKey:@"WindSetting"];
     v.intensity=[self.prefs doubleForKey:@"Intensity"]?:1; [v reset];
     NSUInteger visible=0;
     for(NSWindow *panel in _panels) if(panel.isVisible && panel.level<NSNormalWindowLevel) visible++;
