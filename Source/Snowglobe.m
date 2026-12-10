@@ -127,6 +127,11 @@ enum { DepositLimit=640 };
     }
     self.windowFrames=frames; self.ledges=edges;
 }
+-(void)shedAt:(NSPoint)point delta:(NSPoint)delta size:(CGFloat)size {
+    deposits[nextDeposit++%DepositLimit]=(Deposit){.point=point,.size=MIN(3,.8+size*.2),
+        .velocity=NSMakePoint(MAX(-140,MIN(140,delta.x*2))+(rand01()-.5)*28,12+rand01()*28),
+        .tilt=rand01(),.loose=YES,.lifetime=.8+rand01()*.5};
+}
 -(void)land:(Particle)p at:(NSPoint)point owner:(NSInteger)owner {
     CGFloat size=(_season==Snow?.65:_season==Rain?.45:1)*p.r;
     if(_season==Snow || _season==Rain) {
@@ -299,6 +304,7 @@ enum { DepositLimit=640 };
 }
 @end
 #include "Gallery.inc"
+#include "WindowSnow.inc"
 static NSString *const ThemeKey=@"SnowglobeTheme";
 static NSString *const AutoKey=@"FollowCalendar";
 static NSString *const HideKey=@"HideVillage";
@@ -313,6 +319,7 @@ static NSString *const GiftType=@"org.snowglobe.card";
 @property(strong) NSTextField *playbackStatus;
 @property(strong) NSStatusItem *status;
 @property(strong) NSMutableArray<NSWindow *> *panels;
+@property(strong) NSMutableDictionary<NSString *, RimWindow *> *snowRims;
 @property(strong) NSTimer *timer;
 @property double previous,nextSurvey;
 @property BOOL paused,asleep;
@@ -365,6 +372,8 @@ static NSString *const GiftType=@"org.snowglobe.card";
     return [self.prefs boolForKey:AutoKey]?calendarSeason():(value>=0 && value<6?value:Snow);
 }
 -(void)rebuild {
+    for(RimWindow *rim in _snowRims.allValues) [rim orderOut:nil];
+    self.snowRims=[NSMutableDictionary dictionary];
     for(NSWindow *w in _panels) [w orderOut:nil];
     self.panels=[NSMutableArray array]; _active=self.selected;
     if(_paused) { [self refreshStudio]; return; }
@@ -397,15 +406,55 @@ static NSString *const GiftType=@"org.snowglobe.card";
     self.timer=[NSTimer timerWithTimeInterval:1./24 target:self selector:@selector(tick:) userInfo:nil repeats:YES];
     self.timer.tolerance=.009; [NSRunLoop.mainRunLoop addTimer:_timer forMode:NSRunLoopCommonModes];
 }
+-(void)surveySnowWindow:(NSNumber *)wid frame:(NSRect)world display:(NSWindow *)desktop
+                  covers:(NSArray<NSValue *> *)covers seen:(NSMutableSet *)seen scene:(Scene *)scene {
+    NSScreen *screen=desktop.screen;
+    NSRect strip=snowSupport(world,screen.visibleFrame);
+    if(NSIsEmptyRect(strip)) return;
+    NSString *key=[NSString stringWithFormat:@"%@/%@",screen.deviceDescription[@"NSScreenNumber"],wid];
+    [seen addObject:key];
+    RimWindow *rim=_snowRims[key];
+    if(!rim) {
+        rim=[[RimWindow alloc] initWithContentRect:strip styleMask:NSWindowStyleMaskBorderless|NSWindowStyleMaskNonactivatingPanel backing:NSBackingStoreBuffered defer:NO];
+        rim.opaque=NO; rim.backgroundColor=NSColor.clearColor; rim.hasShadow=NO;
+        rim.ignoresMouseEvents=YES; rim.hidesOnDeactivate=NO; rim.animationBehavior=NSWindowAnimationBehaviorNone;
+        rim.excludedFromWindowsMenu=YES; rim.level=NSNormalWindowLevel+1;
+        rim.collectionBehavior=desktop.collectionBehavior;
+        SnowStrip *view=[[SnowStrip alloc] initWithFrame:NSMakeRect(0,0,NSWidth(strip),NSHeight(strip))];
+        [view setFrameSize:strip.size]; view.bankSeed=wid.integerValue*.73; rim.contentView=view; rim.ownerFrame=world;
+        _snowRims[key]=rim;
+    }
+    SnowStrip *view=(SnowStrip *)rim.contentView;
+    NSPoint delta=NSMakePoint(NSMinX(world)-NSMinX(rim.ownerFrame),NSMaxY(world)-NSMaxY(rim.ownerFrame));
+    CGFloat offset=NSMinX(strip)-NSMinX(world);
+    if(hypot(delta.x,delta.y)>.5 || fabs(view.originOnWindow-offset)>.5) {
+        const float *depth=view.depths.bytes;
+        for(NSUInteger i=0;i<view.depths.length/sizeof(float);i+=4) {
+            CGFloat x=i*SnowStep;
+            if(depth[i]<.2 || x>=NSWidth(view.bounds)) continue;
+            BOOL hidden=NO;
+            for(NSValue *c in view.covers) if(NSPointInRect(NSMakePoint(x,1),c.rectValue)) { hidden=YES; break; }
+            if(!hidden) [scene shedAt:NSMakePoint(NSMinX(rim.frame)-NSMinX(desktop.frame)+x,NSMinY(rim.frame)-NSMinY(desktop.frame)+depth[i]) delta:delta size:depth[i]];
+        }
+        memset(view.depths.mutableBytes,0,view.depths.length); view.needsDisplay=YES;
+    }
+    view.originOnWindow=offset; rim.ownerFrame=world;
+    if(!NSEqualRects(strip,rim.frame)) [rim setFrame:strip display:YES];
+    BOOL covered=[view maskBehind:covers inFrame:strip];
+    if(covered && rim.visible) [rim orderOut:nil];
+    if(!covered && !rim.visible) [rim orderFrontRegardless];
+}
 -(void)survey {
     NSArray *windows=CFBridgingRelease(CGWindowListCopyWindowInfo(kCGWindowListOptionOnScreenOnly|kCGWindowListExcludeDesktopElements,kCGNullWindowID));
+    NSMutableSet *seen=[NSMutableSet set];
     CGFloat top=NSMaxY(NSScreen.screens.firstObject.frame);
     for(NSWindow *w in _panels) {
         Scene *v=(Scene *)w.contentView.subviews.lastObject; NSMutableArray *edges=[NSMutableArray array];
         NSMutableArray<NSValue *> *occluders=[NSMutableArray array];
         NSMutableDictionary *frames=[NSMutableDictionary dictionary];
         for(NSDictionary *info in windows) {
-            if([info[(id)kCGWindowLayer] integerValue]!=0 || [info[(id)kCGWindowAlpha] doubleValue]<.1) continue;
+            NSInteger layer=[info[(id)kCGWindowLayer] integerValue];
+            if(layer!=0 || [info[(id)kCGWindowAlpha] doubleValue]<.1) continue;
             CGRect b;
             if(!CGRectMakeWithDictionaryRepresentation((__bridge CFDictionaryRef)info[(id)kCGWindowBounds],&b)) continue;
             NSRect world=NSMakeRect(b.origin.x,top-CGRectGetMaxY(b),b.size.width,b.size.height);
@@ -414,6 +463,11 @@ static NSString *const GiftType=@"org.snowglobe.card";
             if(!wid) continue;
             NSRect local=NSOffsetRect(world,-NSMinX(w.frame),-NSMinY(w.frame));
             frames[wid]=[NSValue valueWithRect:local];
+            if(_active==Snow) {
+                if(NSWidth(world)>40) [self surveySnowWindow:wid frame:world display:w covers:occluders seen:seen scene:v];
+                [occluders addObject:[NSValue valueWithRect:visible]];
+                continue;
+            }
             CGFloat y=NSMaxY(world);
             if(y<NSMaxY(w.frame)-1 && y>NSMinY(w.frame) && world.size.width>40) {
                 // Only the flat part of a window top supports a deposit. Subtract front windows.
@@ -439,6 +493,9 @@ static NSString *const GiftType=@"org.snowglobe.card";
         [edges addObject:ledge(NSMakeRect(0,0,w.frame.size.width,1),0)];
         [v updateLedges:edges frames:frames];
     }
+    for(NSString *key in _snowRims.allKeys) if(![seen containsObject:key]) {
+        [_snowRims[key] orderOut:nil]; [_snowRims removeObjectForKey:key];
+    }
 }
 -(void)tick:(NSTimer *)t {
     double now=CACurrentMediaTime(),dt=MIN(.12,now-_previous); _previous=now;
@@ -450,7 +507,13 @@ static NSString *const GiftType=@"org.snowglobe.card";
             v.rightInset=MAX(0,NSMaxX(screen.frame)-NSMaxX(screen.visibleFrame));
         }
         if(_active!=self.selected) [self rebuild];
-        if(landsOnSurfaces(_active) && [_panels indexOfObjectPassingTest:^BOOL(NSWindow *window, NSUInteger idx, BOOL *stop) {return (window.occlusionState & NSWindowOcclusionStateVisible)!=0;}]!=NSNotFound) [self survey]; _nextSurvey=now+(landsOnSurfaces(_active)?.32:1);
+        if(landsOnSurfaces(_active)) [self survey];
+        _nextSurvey=now+(_active==Snow?.1:.32);
+    }
+    if(_snowRims.count) {
+        CGFloat intensity=[self.prefs doubleForKey:@"Intensity"]?:1;
+        for(RimWindow *rim in _snowRims.allValues)
+            [(SnowStrip *)rim.contentView advance:dt intensity:intensity];
     }
     for(NSWindow *w in _panels) if(w.occlusionState & NSWindowOcclusionStateVisible) [(Scene *)w.contentView.subviews.lastObject advance:dt];
     if (_studio.isVisible && !_studio.isMiniaturized && (_studio.occlusionState & NSWindowOcclusionStateVisible)) [_hero.weather advance:dt];
