@@ -26,7 +26,7 @@
         gift.frame=NSMakeRect(685,459,157,34); [root addSubview:gift];
         _hero=[[Art alloc] initWithFrame:NSMakeRect(252,127,587,295)]; _hero.wantsLayer=YES;
         _hero.layer.cornerRadius=12; _hero.layer.masksToBounds=YES; [root addSubview:_hero];
-        Scene *v=[[Scene alloc] initWithFrame:_hero.bounds]; v.artScale=1; _hero.weather=v; [_hero addSubview:v];
+        Scene *v=[[Scene alloc] initWithFrame:_hero.bounds]; v.artScale=1; v.wantsLayer=YES; _hero.weather=v; [_hero addSubview:v];
         label(root,@"Weather intensity",14,NSFontWeightSemibold,0xe8edef,NSMakeRect(252,80,138,23));
         _density=[NSSlider sliderWithValue:1 minValue:.6 maxValue:1.8 target:self action:@selector(intensityChanged:)];
         _density.frame=NSMakeRect(393,79,199,25); [_density setAccessibilityLabel:@"Weather intensity"]; [root addSubview:_density];

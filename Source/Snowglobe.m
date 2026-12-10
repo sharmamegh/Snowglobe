@@ -344,7 +344,7 @@ static NSString *const GiftType=@"org.snowglobe.card";
 @property(strong) NSMutableDictionary<NSString *, RimWindow *> *snowRims;
 @property(strong) NSMutableArray<RimWindow *> *falls;
 @property(strong) NSTimer *timer;
-@property double previous,nextSurvey;
+@property double previous,nextSurvey,lastSurvey;
 @property BOOL paused,asleep;
 @property Season active;
 @property(copy) NSString *pendingNote;
@@ -482,7 +482,7 @@ static NSString *const GiftType=@"org.snowglobe.card";
     NSPoint velocity=NSMakePoint(delta.x/dt,delta.y/dt);
     CGFloat impulse=hypot(velocity.x-rim.lastVelocity.x,velocity.y-rim.lastVelocity.y);
     BOOL continuous=rim.lastSeen && now-rim.lastSeen<.4;
-    if(_active==Snow && ![self.prefs boolForKey:@"HoldSnow"] && continuous && hypot(delta.x,delta.y)>4 && impulse>140 && rim.visible) {
+    if(_active==Snow && _falls.count<6 && ![self.prefs boolForKey:@"HoldSnow"] && continuous && hypot(delta.x,delta.y)>4 && impulse>140 && rim.visible) {
         CGFloat fraction=MIN(.38,(impulse-140)/1800);
         NSRect area=NSIntersectionRect(screen.frame,NSInsetRect(NSOffsetRect(rim.frame,0,-64),-100,-76));
         NSMutableData *flakes=[NSMutableData data]; float *depth=view.depths.mutableBytes;
@@ -512,7 +512,7 @@ static NSString *const GiftType=@"org.snowglobe.card";
     }
     rim.lastSeen=now; rim.lastVelocity=velocity;
     view.originOnWindow=offset; rim.ownerFrame=world;
-    if(!NSEqualRects(strip,rim.frame)) [rim setFrame:strip display:YES];
+    if(!NSEqualRects(strip,rim.frame)) [rim setFrame:strip display:NO];
     BOOL covered=[view maskBehind:covers inFrame:strip];
     if(covered && rim.visible) [rim orderOut:nil];
     if(!covered && !rim.visible) [rim orderFrontRegardless];
@@ -543,13 +543,16 @@ static NSString *const GiftType=@"org.snowglobe.card";
         [v updateLedges:edges frames:frames];
     }
     for(NSString *key in _snowRims.allKeys) if(![seen containsObject:key]) {
-        RimWindow *missing=_snowRims[key]; [missing orderOut:nil];
+        RimWindow *missing=_snowRims[key]; if(missing.visible) [missing orderOut:nil];
         if(CACurrentMediaTime()-missing.lastSeen>1.2) [_snowRims removeObjectForKey:key];
     }
 }
 -(void)tick:(NSTimer *)t {
     double now=CACurrentMediaTime(),dt=MIN(.12,now-_previous); _previous=now;
+    BOOL dragging=(NSEvent.pressedMouseButtons & 1)!=0;
+    if(dragging && _active==Snow) _nextSurvey=MIN(_nextSurvey, _lastSurvey+.1);
     if(now>=_nextSurvey) {
+        _lastSurvey=now;
         for(NSWindow *w in _panels) {
             NSScreen *screen=w.screen; if(!screen) continue; Scene *v=(Scene *)w.contentView.subviews.lastObject;
             v.floorY=MAX(52,NSMinY(screen.visibleFrame)-NSMinY(screen.frame));
@@ -557,15 +560,16 @@ static NSString *const GiftType=@"org.snowglobe.card";
             v.rightInset=MAX(0,NSMaxX(screen.frame)-NSMaxX(screen.visibleFrame));
         }
         if(_active!=self.selected) [self rebuild];
-        if(_active!=Firefly && ![self.prefs boolForKey:@"ClearWindows"]) [self survey];
-        _nextSurvey=now+(_active==Snow?.1:.32);
+        if(_panels.count && _active!=Firefly && ![self.prefs boolForKey:@"ClearWindows"]) [self survey];
+        _nextSurvey=now+(dragging && _active==Snow?.1:.32);
     }
     for(RimWindow *fall in _falls.reverseObjectEnumerator.allObjects)
         if(![(SnowFall *)fall.contentView step:dt]) { [fall orderOut:nil]; [_falls removeObject:fall]; }
     if(_snowRims.count) {
         CGFloat intensity=[self.prefs doubleForKey:@"Intensity"]?:1;
-        for(RimWindow *rim in _snowRims.allValues)
-            [(SnowStrip *)rim.contentView advance:dt intensity:intensity];
+        for(RimWindow *rim in _snowRims.allValues) {
+            if(rim.visible) [(SnowStrip *)rim.contentView advance:dt intensity:intensity];
+        }
     }
     for(NSWindow *w in _panels) if(w.occlusionState & NSWindowOcclusionStateVisible) [(Scene *)w.contentView.subviews.lastObject advance:dt];
     if (_studio.isVisible && !_studio.isMiniaturized && (_studio.occlusionState & NSWindowOcclusionStateVisible)) [_hero.weather advance:dt];
