@@ -38,7 +38,7 @@ int main(void) { @autoreleasepool {
     SnowStrip *back=surface(backStrip), *top=surface(frontStrip);
     assert(![back maskBehind:@[[NSValue valueWithRect:front]] inFrame:backStrip]);
     NSUInteger exposed=NSMinX(front)-NSMinX(backStrip);
-    assert(exposed==44);
+    assert(exposed==35);
     NSRange sliver=NSMakeRange(0,exposed);
     NSRange occluded=NSMakeRange(exposed,NSWidth(backStrip)-exposed);
     NSUInteger early=0;
@@ -57,10 +57,13 @@ int main(void) { @autoreleasepool {
     [back maskBehind:@[] inFrame:backStrip];
     assert(renderedPixels(back,occluded)>1000);
     NSRect zoom=snowSupport(NSMakeRect(0,0,800,600),screen);
-    SnowStrip *flush=surface(zoom);
-    assert(NSHeight(zoom)>=6 && NSMaxY(zoom)<=NSMaxY(screen));
-    for(int tick=0;tick<60*24;tick++) [flush advance:1./24 intensity:1];
-    assert(renderedPixels(flush,NSMakeRange(0,NSWidth(zoom)))>500);
+    assert(NSIsEmptyRect(zoom));
+    for(int gap=1;gap<=40;gap++) {
+        NSRect owner=NSMakeRect(0,0,800,600-gap);
+        NSRect air=snowSupportWithDepth(owner,screen,1.65);
+        assert(NSMinY(air)==NSMaxY(owner) && NSMaxY(air)<=NSMaxY(screen));
+        assert(!NSIntersectsRect(owner,air));
+    }
     NSRect deepSupport=snowSupportWithDepth(rear,screen,1.65);
     SnowStrip *deep=surface(deepSupport), *standard=surface(backStrip); deep.deepSnow=YES;
     for(int i=0;i<300;i++) { [deep collect:65 mass:1]; [standard collect:65 mass:1]; }
@@ -73,5 +76,5 @@ int main(void) { @autoreleasepool {
         [weather maskBehind:@[[NSValue valueWithRect:NSMakeRect(70,0,20,40)]] inFrame:weather.bounds];
         assert(renderedPixels(weather,NSMakeRange(74,12))==0);
     }
-    NSLog(@"Rear exposed 44 points: %lu snow pixels at 10 seconds, %lu at 120 seconds. Covered pixels: zero. Front, reveal and flush-top checks passed.",early,late);
+    NSLog(@"Rear exposed 35 points: %lu snow pixels at 10 seconds, %lu at 120 seconds. Covered pixels: zero. Front, reveal and flush-top checks passed.",early,late);
 } }

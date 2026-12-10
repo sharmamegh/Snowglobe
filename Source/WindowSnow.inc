@@ -1,14 +1,13 @@
 // WindowServer reports windows front to back. Use those rectangles only for geometry.
-enum { SnowStep=3, SnowRelief=36, CornerInset=9, Shoulder=18, Footroom=4 };
+enum { SnowStep=3, SnowRelief=36, CornerInset=18 };
 
 static NSRect snowSupportWithDepth(NSRect owner, NSRect usable, CGFloat scale) {
     CGFloat inset=MIN(CornerInset,NSWidth(owner)*.25);
     CGFloat y=NSMaxY(owner);
     if(y<=NSMinY(usable) || y>NSMaxY(usable)+1 || NSWidth(owner)<=2*inset) return NSZeroRect;
-    // At a maximized window there is no air gap below the menu bar. Settle
-    // into its top lip, leaving the title and traffic lights clear.
-    CGFloat lip=MAX(.5,7-MAX(0,NSMaxY(usable)-y));
-    return NSIntersectionRect(usable,NSMakeRect(NSMinX(owner)+inset,y-lip-Footroom,NSWidth(owner)-2*inset,SnowRelief*scale+Footroom));
+    // The overlay occupies only the exposed air above the title bar.
+    if(y>=NSMaxY(usable)) return NSZeroRect;
+    return NSIntersectionRect(usable,NSMakeRect(NSMinX(owner)+inset,y,NSWidth(owner)-2*inset,SnowRelief*scale));
 }
 
 static NSRect snowSupport(NSRect owner, NSRect usable) { return snowSupportWithDepth(owner,usable,1); }
@@ -57,13 +56,11 @@ typedef struct {CGFloat x, y, speed, radius, drift; BOOL active;} LandingFlake;
     }
 }
 -(CGFloat)baseAt:(CGFloat)x {
-    CGFloat edge=MIN(x,NSWidth(self.bounds)-x)+CornerInset;
-    CGFloat inward=MAX(0,Shoulder-edge);
-    return Footroom-(Shoulder-sqrt(Shoulder*Shoulder-inward*inward));
+    return 0;
 }
 -(CGFloat)heightAt:(CGFloat)x depth:(CGFloat)depth {
     CGFloat taper=MAX(0,MIN(1,MIN(x,NSWidth(self.bounds)-x)/8));
-    CGFloat verticalScale=MIN(1,MAX(0,NSHeight(self.bounds)-Footroom)/(SnowRelief*(_deepSnow?1.65:1)));
+    CGFloat verticalScale=MIN(1,MAX(0,NSHeight(self.bounds))/(SnowRelief*(_deepSnow?1.65:1)));
     return depth*verticalScale*taper*taper*(3-2*taper);
 }
 -(void)advance:(double)dt intensity:(CGFloat)intensity {
@@ -123,8 +120,6 @@ typedef struct {CGFloat x, y, speed, radius, drift; BOOL active;} LandingFlake;
         if(x>=w) break;
     }
     [bank lineToPoint:NSMakePoint(w,[self baseAt:w])];
-    for(CGFloat x=w;x>MAX(0,w-Shoulder);x-=1) [bank lineToPoint:NSMakePoint(x,[self baseAt:x])];
-    for(CGFloat x=MIN(Shoulder,w);x>=0;x-=1) [bank lineToPoint:NSMakePoint(x,[self baseAt:x])];
     [bank closePath];
     [NSGraphicsContext saveGraphicsState];
     [bank addClip];
