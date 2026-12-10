@@ -86,7 +86,8 @@ enum { DepositLimit=640 };
 }
 @property Season season;
 @property NSInteger windSetting;
-@property CGFloat floorY, leftInset, rightInset, intensity, artScale;
+@property CGFloat floorY, leftInset, rightInset, artScale;
+@property(nonatomic) CGFloat intensity;
 @property NSInteger count;
 @property double clock;
 @property(strong) NSDictionary<NSNumber *,NSValue *> *windowFrames;
@@ -102,8 +103,14 @@ enum { DepositLimit=640 };
 -(void)reset {
     memset(deposits,0,sizeof deposits); nextDeposit=0;
     if(!_intensity) _intensity=1;
+    _count=0;
+    self.intensity=_intensity;
+}
+-(void)setIntensity:(CGFloat)intensity {
+    _intensity=intensity;
+    NSInteger previousCount=_count;
     _count=MAX(32,MIN(360,self.bounds.size.width*self.bounds.size.height/6000*_intensity));
-    for(int i=0;i<_count;i++) {
+    for(NSInteger i=previousCount;i<_count;i++) {
         CGFloat distance=rand01();
         particles[i]=(Particle){rand01()*self.bounds.size.width, rand01()*self.bounds.size.height,
             1.25+4.1*distance, .48+distance, 2*M_PI*rand01()};
@@ -624,7 +631,15 @@ static NSString *const GiftType=@"org.snowglobe.card";
 -(void)choose:(NSMenuItem *)i { [self.prefs setBool:NO forKey:@"ShuffleScenes"]; [self.prefs setBool:NO forKey:AutoKey]; [self.prefs setInteger:i.tag forKey:ThemeKey]; [self rebuild]; }
 -(void)autoSeason:(id)i { [self.prefs setBool:NO forKey:@"ShuffleScenes"]; [self.prefs setBool:![self.prefs boolForKey:AutoKey] forKey:AutoKey]; [self rebuild]; }
 -(void)artwork:(id)i { [self.prefs setBool:![self.prefs boolForKey:@"IllustratedDesktop"] forKey:@"IllustratedDesktop"]; [self rebuild]; }
--(void)scenery:(id)i { [self.prefs setBool:![self.prefs boolForKey:HideKey] forKey:HideKey]; [self rebuild]; }
+-(void)scenery:(id)i {
+    BOOL show=[self.prefs boolForKey:HideKey];
+    [self.prefs setBool:!show forKey:HideKey];
+    for(NSWindow *panel in _panels) {
+        Scene *scene=(Scene *)panel.contentView.subviews.lastObject;
+        scene.scenery=show; scene.needsDisplay=YES;
+    }
+    [self refreshStudio];
+}
 -(void)pause:(id)i { _paused=!_paused; [self.prefs setBool:_paused forKey:@"DesktopPaused"]; [self rebuild]; [self schedule]; }
 -(void)quit:(id)i { [NSApp terminate:nil]; }
 -(void)showNote:(NSString *)message {

@@ -14,6 +14,16 @@ int main(int argc,const char **argv) { @autoreleasepool {
     TrialDefaults *c=[TrialDefaults new];
     NSString *suite=[@"org.snowglobe.test." stringByAppendingString:NSUUID.UUID.UUIDString];
     c.settings=[[NSUserDefaults alloc] initWithSuiteName:suite]; c.paused=YES;
+    c.snowRims=[NSMutableDictionary dictionary];
+    NSMutableDictionary *initialRims=c.snowRims;
+    Scene *scene=[[Scene alloc] initWithFrame:NSMakeRect(0,0,900,600)];
+    [scene reset];
+    NSInteger originalCount=scene.count;
+    NSSlider *density=[NSSlider sliderWithValue:1.5 minValue:.6 maxValue:1.8 target:nil action:nil];
+    [c intensityChanged:density];
+    scene.intensity=density.doubleValue;
+    assert(scene.count>originalCount && c.snowRims==initialRims);
+    [c scenery:nil]; assert(c.snowRims==initialRims);
     NSMenuItem *choice=[NSMenuItem new]; choice.tag=Leaf; [c choose:choice];
     [c toggleShuffle:nil]; assert(c.selected==Leaf);
     [c.settings setDouble:0 forKey:@"NextSceneChange"]; Season next=c.selected; assert(next!=Leaf && c.selected==next);

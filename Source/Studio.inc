@@ -44,9 +44,9 @@
 }
 -(void)refreshStudio {
     if(!_studio) return;
-    _sceneTitle.stringValue=names()[_active]; _hero.season=_active; _hero.needsDisplay=YES; Scene *v=_hero.weather; v.season=_active; v.scenery=![self.prefs boolForKey:HideKey];
+    _sceneTitle.stringValue=names()[_active]; _hero.season=_active; _hero.needsDisplay=YES; Scene *v=_hero.weather; BOOL newScene=v.season!=_active || v.count==0; v.season=_active; v.scenery=![self.prefs boolForKey:HideKey];
     v.windSetting=[self.prefs integerForKey:@"WindSetting"];
-    v.intensity=[self.prefs doubleForKey:@"Intensity"]?:1; [v reset];
+    v.intensity=[self.prefs doubleForKey:@"Intensity"]?:1; if(newScene) [v reset];
     NSUInteger visible=0;
     for(NSWindow *panel in _panels) if(panel.isVisible && panel.level<NSNormalWindowLevel) visible++;
     _playbackStatus.stringValue=_paused?@"Desktop paused":[NSString stringWithFormat:@"Active on %lu display%@",(unsigned long)visible,visible==1?@"":@"s"];
@@ -55,7 +55,10 @@
     for(Tile *tile in _tiles) {tile.chosen=tile.theme==_active; tile.needsDisplay=YES; [tile setAccessibilityValue:tile.chosen?@"Selected":@""];}
 }
 -(void)intensityChanged:(NSSlider *)slider {
-    [self.prefs setDouble:slider.doubleValue forKey:@"Intensity"]; [self rebuild];
+    CGFloat intensity=slider.doubleValue;
+    [self.prefs setDouble:intensity forKey:@"Intensity"];
+    _hero.weather.intensity=intensity;
+    for(NSWindow *panel in _panels) [(Scene *)panel.contentView.subviews.lastObject setIntensity:intensity];
 }
 -(BOOL)applicationShouldHandleReopen:(NSApplication *)app hasVisibleWindows:(BOOL)flag {
     [self showStudio:nil]; return YES;
