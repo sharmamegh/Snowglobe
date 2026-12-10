@@ -60,10 +60,27 @@ static void drawLandscape(NSRect rect, NSImage *image) {
     [image drawInRect:rect fromRect:crop operation:NSCompositingOperationSourceOver fraction:1 respectFlipped:YES hints:@{NSImageHintInterpolation:@(NSImageInterpolationHigh)}];
 }
 typedef struct { CGFloat x,y,r,speed,phase; } Particle;
+static BOOL landsOnSurfaces(Season s) { return s==Snow || s==Blossom || s==Leaf || s==Rain; }
+@interface Ledge : NSObject
+@property NSRect frame;
+@property NSInteger owner;
+@end
+@implementation Ledge
+@end
+static Ledge *ledge(NSRect frame, NSInteger owner) {
+    Ledge *e=[Ledge new]; e.frame=frame; e.owner=owner; return e;
+}
+typedef struct {
+    NSPoint point,velocity;
+    NSInteger owner;
+    CGFloat size, tilt, age, lifetime;
+    BOOL loose;
+} Deposit;
+enum { DepositLimit=640 };
 @interface Scene : NSView {
     Particle particles[360];
-    struct {NSPoint point,velocity; CGFloat life;} powder[96];
-    NSUInteger nextPowder;
+    Deposit deposits[DepositLimit];
+    NSUInteger nextDeposit;
     NSPoint lastPointer;
     CGFloat stillTime;
 }
@@ -74,15 +91,15 @@ typedef struct { CGFloat x,y,r,speed,phase; } Particle;
 @property(strong) NSDictionary<NSNumber *,NSValue *> *windowFrames;
 @property BOOL scenery;
 @property BOOL backdrop;
-@property(copy) NSArray<NSValue *> *ledges;
-@property(strong) NSMutableDictionary<NSString *,NSNumber *> *depth;
+@property(copy) NSArray<Ledge *> *ledges;
+-(void)updateLedges:(NSArray<Ledge *> *)edges frames:(NSDictionary *)frames;
 -(void)reset;
 -(void)advance:(double)dt;
 @end
 @implementation Scene
 -(BOOL)isOpaque { return NO; }
 -(void)reset {
-    self.depth=[NSMutableDictionary dictionary];
+    memset(deposits,0,sizeof deposits); nextDeposit=0;
     if(!_intensity) _intensity=1;
     _count=MAX(32,MIN(360,self.bounds.size.width*self.bounds.size.height/6000*_intensity));
     for(int i=0;i<_count;i++) {
@@ -92,13 +109,40 @@ typedef struct { CGFloat x,y,r,speed,phase; } Particle;
     }
     self.needsDisplay=YES;
 }
--(void)releaseSnowAt:(NSRect)edge delta:(NSPoint)delta {
-    for(int j=0;j<5;j++) {
-        NSUInteger k=nextPowder++%96;
-        powder[k].point=NSMakePoint(edge.origin.x+rand01()*edge.size.width,edge.origin.y+2);
-        powder[k].velocity=NSMakePoint(MAX(-200,MIN(200,delta.x*1.8))+(rand01()-.5)*40,18+rand01()*30+MAX(-20,MIN(55,delta.y)));
-        powder[k].life=.6+rand01()*.6;
+-(void)updateLedges:(NSArray<Ledge *> *)edges frames:(NSDictionary *)frames {
+    for(int i=0;i<DepositLimit;i++) {
+        Deposit *d=&deposits[i];
+        if(!d->lifetime || d->loose) continue;
+        NSRect old=[_windowFrames[@(d->owner)] rectValue], now=[frames[@(d->owner)] rectValue];
+        CGFloat dx=NSMinX(now)-NSMinX(old), dy=NSMaxY(now)-NSMaxY(old);
+        if(d->owner && frames[@(d->owner)] && hypot(dx,dy)>2) {
+            d->loose=YES; d->age=0; d->lifetime=.6+rand01()*.7;
+            d->velocity=NSMakePoint(MAX(-140,MIN(140,dx))+(rand01()-.5)*24,12+rand01()*25+MAX(-18,MIN(45,dy)));
+            continue;
+        }
+        BOOL supported=NO;
+        for(Ledge *e in edges) if(e.owner==d->owner && fabs(NSMinY(e.frame)-d->point.y)<.1 &&
+            d->point.x>=NSMinX(e.frame) && d->point.x<=NSMaxX(e.frame)) { supported=YES; break; }
+        if(!supported) d->lifetime=0;
     }
+    self.windowFrames=frames; self.ledges=edges;
+}
+-(void)land:(Particle)p at:(NSPoint)point owner:(NSInteger)owner {
+    CGFloat size=(_season==Snow?.65:_season==Rain?.45:1)*p.r;
+    if(_season==Snow || _season==Rain) {
+        for(int i=0;i<DepositLimit;i++) {
+            Deposit *d=&deposits[i];
+            if(!d->lifetime || d->loose || d->owner!=owner || d->point.y!=point.y ||
+                fabs(d->point.x-point.x)>d->size*.85) continue;
+            d->size=MIN(_season==Rain?4:9,hypot(d->size,size)); d->age=0;
+            if(_season==Rain && d->size>=3) {
+                d->loose=YES; d->velocity=NSMakePoint(d->tilt*4,-12); d->lifetime=.65;
+            }
+            return;
+        }
+    }
+    deposits[nextDeposit++%DepositLimit]=(Deposit){.point=point,.owner=owner,.size=size,
+        .tilt=sin(p.phase),.lifetime=_season==Rain?1+rand01()*2:18+rand01()*30};
 }
 -(void)advance:(double)dt {
     _clock+=dt; CGFloat w=self.bounds.size.width,h=self.bounds.size.height;
@@ -109,12 +153,18 @@ typedef struct { CGFloat x,y,r,speed,phase; } Particle;
     }
     CGFloat brush=hypot(pointer.x-lastPointer.x,pointer.y-lastPointer.y);
     stillTime=brush>2?0:stillTime+dt; lastPointer=pointer;
-    for(int j=0;j<96;j++) if(powder[j].life>0){
-        powder[j].life-=dt; powder[j].velocity.y-=dt*98;
-        powder[j].point.x+=dt*powder[j].velocity.x; powder[j].point.y+=dt*powder[j].velocity.y;
+    for(int i=0;i<DepositLimit;i++) {
+        Deposit *d=&deposits[i]; if(!d->lifetime) continue;
+        d->age+=dt;
+        if(d->age>=d->lifetime) { d->lifetime=0; continue; }
+        if(d->loose) {
+            d->velocity.y-=dt*(_season==Rain?280:78);
+            d->point.y+=dt*d->velocity.y;
+            d->point.x+=dt*(d->velocity.x+sin(_clock*4+d->tilt)*9);
+        }
     }
     for(int i=0;i<_count;i++) {
-        Particle *p=&particles[i]; CGFloat old=p->y;
+        Particle *p=&particles[i]; CGFloat old=p->y,oldX=p->x;
         CGFloat flutter=sin(_clock*(.8+p->speed*.4)+p->phase);
         CGFloat wind=sin(_clock*.23)*13+sin(_clock*.51+p->y/170)*7;
         switch (_season) {
@@ -136,12 +186,17 @@ typedef struct { CGFloat x,y,r,speed,phase; } Particle;
                 p->x-=kick*dx/distance; p->y-=kick*dy/distance;
             }
         }
-        if(_season==Snow) for(NSValue *v in _ledges) {
-            NSRect edge=v.rectValue;
-            if(old>=edge.origin.y && p->y<edge.origin.y && p->x>=NSMinX(edge) && p->x<=NSMaxX(edge)) {
-                NSString *k=NSStringFromRect(edge);
-                _depth[k]=@(MIN(5,[_depth[k] doubleValue]+.38));
-                p->y=h+3; p->x=rand01()*w; break;
+        if(landsOnSurfaces(_season) && p->y<old) {
+            Ledge *first=nil; CGFloat hitX=0;
+            for(Ledge *e in _ledges) {
+                NSRect edge=e.frame; CGFloat y=NSMinY(edge);
+                if(old<y || p->y>=y || (first && y<=NSMinY(first.frame))) continue;
+                CGFloat x=oldX+(p->x-oldX)*(old-y)/(old-p->y);
+                if(x>=NSMinX(edge) && x<=NSMaxX(edge)) { first=e; hitX=x; }
+            }
+            if(first) {
+                [self land:*p at:NSMakePoint(hitX,NSMinY(first.frame)) owner:first.owner];
+                p->y=h+3; p->x=rand01()*w;
             }
         }
         if(p->y < -8 || p->y>h+9) { p->y=(_season==Firefly?rand01()*h:h+4); p->x=rand01()*w; }
@@ -173,14 +228,31 @@ typedef struct { CGFloat x,y,r,speed,phase; } Particle;
 -(void)drawRect:(NSRect)dirty {
     [[NSColor clearColor] setFill]; NSRectFillUsingOperation(dirty,NSCompositingOperationCopy);
     if(_season==Snow && _scenery) [self drawVillage];
-    if(_season==Snow) for(int j=0;j<96;j++) if(powder[j].life>0) {
-        NSPoint pt=powder[j].point;
-        oval(NSMakeRect(pt.x,pt.y,2.4,2.4),rgb(0xf5fbff,MIN(1,powder[j].life*2)));
-    }
-    for(NSValue *v in _ledges) {
-        NSRect r=v.rectValue; CGFloat d=[_depth[NSStringFromRect(r)] doubleValue];
-        if(_season==Snow && d>0) {
-            r.size.height=d; [rgb(0xe9f6ff,.91) setFill]; [[NSBezierPath bezierPathWithRoundedRect:r xRadius:2 yRadius:2] fill];
+    for(int i=0;i<DepositLimit;i++) {
+        Deposit d=deposits[i]; if(!d.lifetime) continue;
+        CGFloat x=d.point.x,y=d.point.y,r=d.size, fade=MIN(1,(d.lifetime-d.age)*2);
+        if(_season==Snow) {
+            if(d.loose) r=MIN(r,2);
+            CGFloat h=r*(.48+.12*d.tilt);
+            NSBezierPath *cap=[NSBezierPath bezierPath];
+            [cap moveToPoint:NSMakePoint(x-r*1.65,y)];
+            [cap curveToPoint:NSMakePoint(x+r*.27*d.tilt,y+h) controlPoint1:NSMakePoint(x-r*.9,y+h*.18) controlPoint2:NSMakePoint(x-r*.5,y+h*1.12)];
+            [cap curveToPoint:NSMakePoint(x+r*1.6,y) controlPoint1:NSMakePoint(x+r*.8,y+h) controlPoint2:NSMakePoint(x+r,y+h*.2)];
+            [cap closePath]; [rgb(0xe2edf5,fade*.87) setFill]; [cap fill];
+        } else if(_season==Rain) {
+            CGFloat spread=MIN(1,d.age*6);
+            oval(NSMakeRect(x-r*(1+spread),y-.3,2*r*(1+spread),MAX(.7,r*(1-.5*spread))),rgb(0xb3d7df,.48*fade));
+            if(d.age<.18) {
+                CGFloat t=d.age/.18;
+                for(int side=-1;side<=1;side+=2) oval(NSMakeRect(x+side*r*(1+t*2),y+r*3*sin(t*M_PI),1,1),rgb(0xe3f7ff,(1-t)*.7));
+            }
+        } else {
+            BOOL pink=_season==Blossom;
+            NSBezierPath *blade=[NSBezierPath bezierPath]; CGFloat tip=y+r*(.45+.3*d.tilt);
+            [blade moveToPoint:NSMakePoint(x-r*1.2,y)];
+            [blade curveToPoint:NSMakePoint(x+r,tip) controlPoint1:NSMakePoint(x-r*.7,y+r) controlPoint2:NSMakePoint(x+r*.4,tip+r*.5)];
+            [blade curveToPoint:NSMakePoint(x-r*1.2,y) controlPoint1:NSMakePoint(x+r*.2,y) controlPoint2:NSMakePoint(x-r*.6,y-.25)];
+            [rgb(pink?(d.tilt>0?0xf3b8c8:0xe79aaa):(d.tilt>0?0xc78136:0xaa592d),fade*.92) setFill]; [blade fill];
         }
     }
     for(int i=0;i<_count;i++) {
@@ -192,15 +264,7 @@ typedef struct { CGFloat x,y,r,speed,phase; } Particle;
                 oval(NSMakeRect(x,y,r,r),rgb(0xf5fbff,.48+.22*p.speed/1.5));
                 break;
             case Rain: {
-                CGFloat ground=self.bounds.size.height*(.025+.18*p.phase/(2*M_PI));
-                if(y>=ground) line(NSMakePoint(x,y),NSMakePoint(x+1.8*p.speed,y+13*p.speed),.55+.55*p.speed,rgb(0xb8d9e7,.48));
-                else {
-                    CGFloat age=(ground-y)/(325*p.speed*.35);
-                    if(age<1) { CGFloat width=2+age*17;
-                        NSBezierPath *ring=[NSBezierPath bezierPathWithOvalInRect:NSMakeRect(x-width/2,ground-width*.13,width,width*.26)];
-                        [rgb(0xc3e7ee,.65*(1-age)) setStroke]; ring.lineWidth=.8; [ring stroke];
-                    }
-                }
+                line(NSMakePoint(x,y),NSMakePoint(x+1.8*p.speed,y+13*p.speed),.55+.55*p.speed,rgb(0xb8d9e7,.48));
                 break;
             }
             case Star: {
@@ -350,30 +414,30 @@ static NSString *const GiftType=@"org.snowglobe.card";
             if(!wid) continue;
             NSRect local=NSOffsetRect(world,-NSMinX(w.frame),-NSMinY(w.frame));
             frames[wid]=[NSValue valueWithRect:local];
-            NSValue *previous=v.windowFrames[wid];
-            if(previous) {
-                NSRect old=previous.rectValue;
-                NSPoint delta=NSMakePoint(NSMinX(local)-NSMinX(old),NSMaxY(local)-NSMaxY(old));
-                if(hypot(delta.x,delta.y)>3) for(NSString *key in v.depth.allKeys) {
-                    NSRect strip=NSRectFromString(key);
-                    if(fabs(NSMaxY(old)-strip.origin.y)<1 && NSMidX(strip)>=NSMinX(old) && NSMidX(strip)<=NSMaxX(old)) {
-                        [v releaseSnowAt:strip delta:delta]; [v.depth removeObjectForKey:key];
+            CGFloat y=NSMaxY(world);
+            if(y<NSMaxY(w.frame)-1 && y>NSMinY(w.frame) && world.size.width>40) {
+                // Only the flat part of a window top supports a deposit. Subtract front windows.
+                CGFloat left=MAX(NSMinX(visible),NSMinX(world)+9),right=MIN(NSMaxX(visible),NSMaxX(world)-9);
+                NSMutableArray *spans=[NSMutableArray array];
+                if(right>left) [spans addObject:[NSValue valueWithRect:NSMakeRect(left,y,right-left,1)]];
+                for(NSValue *o in occluders) {
+                    NSRect cover=o.rectValue;
+                    if(NSMinY(cover)>y+1 || NSMaxY(cover)<y) continue;
+                    for(NSValue *v in spans.copy) {
+                        NSRect r=v.rectValue;
+                        CGFloat a=MAX(NSMinX(r),NSMinX(cover)), b=MIN(NSMaxX(r),NSMaxX(cover));
+                        if(b<=a) continue;
+                        [spans removeObject:v];
+                        if(a>NSMinX(r)) [spans addObject:[NSValue valueWithRect:NSMakeRect(NSMinX(r),y,a-NSMinX(r),1)]];
+                        if(b<NSMaxX(r)) [spans addObject:[NSValue valueWithRect:NSMakeRect(b,y,NSMaxX(r)-b,1)]];
                     }
                 }
-            }
-            CGFloat y=NSMaxY(world);
-            if(y<NSMaxY(w.frame)-4 && y>NSMinY(w.frame) && b.size.width>40) {
-                for(CGFloat x=NSMinX(visible);x<NSMaxX(visible);x+=20) {
-                    NSRect strip=NSMakeRect(x,y-1,MIN(20,NSMaxX(visible)-x),2);
-                    BOOL covered=NO; for(NSValue *o in occluders) if(NSIntersectsRect(strip,o.rectValue)){covered=YES;break;}
-                    if(!covered) [edges addObject:[NSValue valueWithRect:NSMakeRect(x-NSMinX(w.frame),y-NSMinY(w.frame),strip.size.width,1)]];
-                }
+                for(NSValue *span in spans) [edges addObject:ledge(NSOffsetRect(span.rectValue,-NSMinX(w.frame),-NSMinY(w.frame)),wid.integerValue)];
             }
             [occluders addObject:[NSValue valueWithRect:visible]];
         }
-        v.windowFrames=frames; v.ledges=edges;
-        NSMutableSet *valid=[NSMutableSet set]; for(NSValue *e in edges) [valid addObject:NSStringFromRect(e.rectValue)];
-        for(NSString *key in v.depth.allKeys) if(![valid containsObject:key]) [v.depth removeObjectForKey:key];
+        [edges addObject:ledge(NSMakeRect(0,0,w.frame.size.width,1),0)];
+        [v updateLedges:edges frames:frames];
     }
 }
 -(void)tick:(NSTimer *)t {
@@ -386,7 +450,7 @@ static NSString *const GiftType=@"org.snowglobe.card";
             v.rightInset=MAX(0,NSMaxX(screen.frame)-NSMaxX(screen.visibleFrame));
         }
         if(_active!=self.selected) [self rebuild];
-        if(_active==Snow && [_panels indexOfObjectPassingTest:^BOOL(NSWindow *window, NSUInteger idx, BOOL *stop) {return (window.occlusionState & NSWindowOcclusionStateVisible)!=0;}]!=NSNotFound) [self survey]; _nextSurvey=now+(_active==Snow?.4:1);
+        if(landsOnSurfaces(_active) && [_panels indexOfObjectPassingTest:^BOOL(NSWindow *window, NSUInteger idx, BOOL *stop) {return (window.occlusionState & NSWindowOcclusionStateVisible)!=0;}]!=NSNotFound) [self survey]; _nextSurvey=now+(landsOnSurfaces(_active)?.32:1);
     }
     for(NSWindow *w in _panels) if(w.occlusionState & NSWindowOcclusionStateVisible) [(Scene *)w.contentView.subviews.lastObject advance:dt];
     if (_studio.isVisible && !_studio.isMiniaturized && (_studio.occlusionState & NSWindowOcclusionStateVisible)) [_hero.weather advance:dt];
@@ -490,9 +554,33 @@ int main(int argc,const char **argv) {
             if(!illustration(@"village.png") || !illustration(@"train.png")) return 3;
             if(weatherLevel()>=CGWindowLevelForKey(kCGDesktopIconWindowLevelKey) || weatherLevel()>=NSNormalWindowLevel || weatherLevel()<=CGWindowLevelForKey(kCGDesktopWindowLevelKey)) return 2;
             NSLog(@"Wallpaper %d < artwork %ld < desktop icons %d < apps %ld",CGWindowLevelForKey(kCGDesktopWindowLevelKey),(long)weatherLevel(),CGWindowLevelForKey(kCGDesktopIconWindowLevelKey),(long)NSNormalWindowLevel);
+            // A single impact must mark only its landing point and lift off when its window moves.
+            for(Season s=Snow;s<=Leaf;s++) {
+                if(!landsOnSurfaces(s)) continue;
+                Scene *test=[[Scene alloc] initWithFrame:NSMakeRect(0,0,180,80)];
+                test.season=s; [test reset]; test.count=0;
+                NSRect window=NSMakeRect(10,0,160,40);
+                [test updateLedges:@[ledge(NSMakeRect(10,40,160,1),1)] frames:@{@1:[NSValue valueWithRect:window]}];
+                [test land:(Particle){.r=3,.phase=.4} at:NSMakePoint(70,40) owner:1];
+                for(int moved=0;moved<=1;moved++) {
+                    if(moved) {
+                        [test updateLedges:@[] frames:@{@1:[NSValue valueWithRect:NSOffsetRect(window,110,0)]}];
+                        [test advance:.12];
+                    }
+                    CGColorSpaceRef cs=CGColorSpaceCreateDeviceRGB();
+                    CGContextRef ctx=CGBitmapContextCreate(NULL,180,80,8,720,cs,kCGImageAlphaPremultipliedLast|kCGBitmapByteOrder32Big);
+                    [NSGraphicsContext saveGraphicsState];
+                    NSGraphicsContext.currentContext=[NSGraphicsContext graphicsContextWithCGContext:ctx flipped:NO];
+                    [test drawRect:test.bounds]; [NSGraphicsContext restoreGraphicsState];
+                    unsigned char *pixels=CGBitmapContextGetData(ctx); int left=180,right=-1;
+                    for(int i=0;i<180*80;i++) if(pixels[i*4+3]>8) {left=MIN(left,i%180);right=MAX(right,i%180);}
+                    CGContextRelease(ctx);CGColorSpaceRelease(cs);
+                    if(right<left || (!moved && (left<63 || right>77)) || (moved && right<=75)) return 4;
+                }
+            }
             for(Season s=Snow;s<=Star;s++) {
                 Scene *v=[[Scene alloc] initWithFrame:NSMakeRect(0,0,680,400)]; v.season=s; v.scenery=YES; [v reset];
-                v.ledges=@[[NSValue valueWithRect:NSMakeRect(0,120,680,1)]];
+                v.ledges=@[ledge(NSMakeRect(0,120,680,1),1)];
                 for(int i=0;i<180;i++) [v advance:1./24];
                 CGColorSpaceRef cs=CGColorSpaceCreateDeviceRGB();
                 CGContextRef ctx=CGBitmapContextCreate(NULL,680,400,8,680*4,cs,kCGImageAlphaPremultipliedLast|kCGBitmapByteOrder32Big);
@@ -503,7 +591,7 @@ int main(int argc,const char **argv) {
                 unsigned char *pixels=CGBitmapContextGetData(ctx); NSUInteger visible=0;
                 for(int i=0;i<680*400;i++) if(pixels[i*4+3]>26) visible++;
                 CGContextRelease(ctx); CGColorSpaceRelease(cs);
-                if(!visible || (s==Snow && !v.depth.count)) return 1;
+                if(!visible) return 1;
                 NSLog(@"%@: %lu rendered pixels", names()[s],visible);
             }
             return 0;

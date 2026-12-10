@@ -10,6 +10,7 @@
         _tiles=[NSMutableArray array];
         for(int i=0;i<6;i++) {
             Tile *tile=[[Tile alloc] initWithFrame:NSMakeRect(12,373-i*55,206,53)];
+            tile.focusRingType=NSFocusRingTypeNone; tile.cell.focusRingType=NSFocusRingTypeNone;
             tile.theme=i; tile.tag=i; tile.title=names()[i]; tile.bordered=NO;
             tile.target=self; tile.action=@selector(choose:); [tile setAccessibilityLabel:names()[i]];
             [root addSubview:tile]; [_tiles addObject:tile];

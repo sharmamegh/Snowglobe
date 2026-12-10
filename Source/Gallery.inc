@@ -24,6 +24,9 @@ static NSTextField *label(NSView *parent,NSString *text,CGFloat size,NSFontWeigh
     [NSGraphicsContext restoreGraphicsState];
     NSDictionary *attributes=@{NSFontAttributeName:[NSFont systemFontOfSize:13 weight:_chosen?NSFontWeightSemibold:NSFontWeightRegular],NSForegroundColorAttributeName:rgb(_chosen?0xffffff:0xd0d7d9,1)};
     [names()[_theme] drawAtPoint:NSMakePoint(76,18) withAttributes:attributes];
+    if(self.window.firstResponder==self && self.window.isKeyWindow){
+        [rgb(0xacc9bd,1) setFill]; [[NSBezierPath bezierPathWithRoundedRect:NSMakeRect(3,20,2,13) xRadius:1 yRadius:1] fill];
+    }
     if(_chosen){[rgb(0x849f9c,1) setStroke]; shape.lineWidth=1; [shape stroke];}
 }
 @end
